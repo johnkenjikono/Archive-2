@@ -5,6 +5,7 @@ import shutil
 import statistics
 import subprocess
 import tempfile
+import time
 import zipfile
 from itertools import combinations
 from pathlib import Path
@@ -14,9 +15,38 @@ try:
 except ImportError:  # run as a script from steps/
     from ani import load_ani, run_fastani
 
+RETRIES = 3      # attempts per NCBI lookup
+RETRY_DELAY = 5  # seconds before the second attempt, doubled before each later one
+# What the datasets CLI prints when the name is not a taxon NCBI knows, or nothing matches the query.
+# Only these are an answer of "nothing found"; any other failure is a lookup that did not happen.
+NOTHING_FOUND = ("is not a recognized", "invalid tax name", "no genome assemblies that match")
+
+
+def datasets_lookup(cmd, taxon):
+    """
+    Run a `datasets summary` command and return its stdout ('' when NCBI has nothing for the query).
+
+    NCBI throttles and drops requests, so a failed lookup is tried again, and then raises RuntimeError
+    with the CLI's own message. Treating it as an empty answer made a run claim the species has no
+    assemblies or no type strain, or root the tree on another genome.
+    """
+    for attempt in range(RETRIES):
+        try:
+            return subprocess.run(cmd, check=True, capture_output=True, text=True).stdout
+        except subprocess.CalledProcessError as e:
+            reason = " ".join((e.stderr or "").split()) or str(e)  # the CLI's message, on one line
+            if any(text in reason.lower() for text in NOTHING_FOUND):
+                print(f"NCBI has nothing for '{taxon}': {reason}")
+                return ""
+            if attempt == RETRIES - 1:
+                raise RuntimeError(f"NCBI datasets lookup failed for '{taxon}': {reason}") from None
+            delay = RETRY_DELAY * 2 ** attempt
+            print(f"NCBI lookup for '{taxon}' failed, trying again in {delay} s: {reason}")
+            time.sleep(delay)
+
 
 def _datasets_summary(taxon, reference_only=False, from_type=False):
-    """Run `datasets summary genome taxon` and yield parsed JSON records."""
+    """Run `datasets summary genome taxon` and yield parsed JSON records (RuntimeError if the lookup fails)."""
     cmd = [
         "datasets", "summary", "genome", "taxon", taxon,
         "--assembly-level", "chromosome,complete",
@@ -27,11 +57,7 @@ def _datasets_summary(taxon, reference_only=False, from_type=False):
         cmd.append("--reference")
     if from_type:
         cmd.append("--from-type")
-    try:
-        result = subprocess.run(cmd, check=True, capture_output=True, text=True)
-    except subprocess.CalledProcessError:
-        return
-    for line in result.stdout.splitlines():
+    for line in datasets_lookup(cmd, taxon).splitlines():
         line = line.strip()
         if not line:
             continue
@@ -246,6 +272,7 @@ def download_ncbi_fasta(identifier, output_dir, info_path=None, selection=None):
     """
     Download a genome FASTA from NCBI given an accession or species name.
     Returns the path to the downloaded FASTA file, or None if failed.
+    Raises RuntimeError if a species name could not be looked up (see datasets_lookup).
     With info_path, also records which genome it was, and how it was chosen (see OUTGROUP_INFO).
     """
     os.makedirs(output_dir, exist_ok=True)
@@ -253,14 +280,17 @@ def download_ncbi_fasta(identifier, output_dir, info_path=None, selection=None):
     if identifier.startswith("GCA_") or identifier.startswith("GCF_"):
         acc_list = [identifier]
     else:
-        acc_list = None
-        for record in _datasets_summary(identifier):
-            acc = record.get("accession")
-            if acc:
-                acc_list = [acc]
-                break
-        if not acc_list:
+        # The species' RefSeq reference genome if it has one, else its lowest accession, RefSeq copy
+        # first: the first record listed would make the outgroup depend on the order NCBI answers in.
+        records = [r for r in _datasets_summary(identifier, reference_only=True)
+                   if r.get("assembly_info", {}).get("refseq_category") == "reference genome"]
+        records = records or list(_datasets_summary(identifier))
+        accessions = sorted({r["accession"] for r in records if r.get("accession")},
+                            key=lambda acc: (not acc.startswith("GCF_"), acc))
+        if not accessions:
             return None
+        acc_list = accessions[:1]
+        print(f"Outgroup genome for '{identifier}': {acc_list[0]}")
 
     with tempfile.NamedTemporaryFile(mode="w", delete=False, suffix=".txt") as tmp:
         for acc in acc_list:
