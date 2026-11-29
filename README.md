@@ -364,7 +364,7 @@ Bacillus subtilis,,,Bacillus licheniformis
 Treponema paraluiscuniculi,,,
 ```
 
-If one species fails, the pipeline logs the failure and moves on to the next row. A success/failure tally prints at the end.
+If one species fails, the pipeline logs the failure and moves on to the next row. A success/failure tally prints at the end, and the command exits with status 1 if any row failed.
 
 To choose outgroups once and review them before a batch run, fill the blanks ahead of time:
 

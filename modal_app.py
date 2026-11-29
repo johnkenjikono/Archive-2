@@ -82,8 +82,12 @@ def main(species: str = "", csv_file: str = "", outgroup: str = "", db: str = "d
         outcomes = run_species.starmap(
             [(sp, og, db, extra) for _, sp, og in rows], return_exceptions=True
         )
+        failed = 0
         for (row, sp, _), outcome in zip(rows, outcomes):
+            failed += isinstance(outcome, Exception)
             print(f"Row {row} {sp}: {'failed: ' + str(outcome) if isinstance(outcome, Exception) else 'ok'}")
+        if failed:
+            sys.exit(1)  # as pipeline.py --csv-file does: a failed row must show in the exit status
     elif species:
         # spawn, not remote: hand the run to Modal and return, so it can't be cancelled by this terminal
         # disconnecting (e.g. a laptop sleeping). Needs `modal run --detach`, or the app stops on return.
