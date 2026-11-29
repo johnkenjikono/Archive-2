@@ -57,8 +57,9 @@ def move_largest_numeric_to_top(input_fasta, output_fasta, target_id=None):
         selected_record = max(records, key=lambda r: get_numeric_value(r[0]))
         print(f"✅ Found sequence with largest numerical value: {selected_record[0]}")
 
-    # Put the selected record at the top by filtering it out from the others and prepending it.
-    other_records = [r for r in records if r[0] != selected_record[0]]
+    # Put the selected record at the top and the others in name order: Panaroo writes the rows in a
+    # different order on every run, and step 4b makes the first row of a clone group its representative.
+    other_records = sorted((r for r in records if r[0] != selected_record[0]), key=lambda r: r[0])
     final_records = [selected_record] + other_records
     
     print(f"Writing {len(final_records)} sequences to {output_fasta}...")
