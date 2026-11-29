@@ -5,28 +5,23 @@ import os
 import subprocess
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
 
 import pipeline
 from pipeline import run_tree_pipeline
 from steps import run_ecosim
-from steps.run_ecosim import run_ecosim_batch
+from steps.run_ecosim import _finished_result, _jar_version, run_ecosim_batch
 
 FASTA = ">outgroup\nTTTTTTTTTT\n>a\nACGTACGTAC\n>b\nAAGTACGTAC\n>c\nACCTACGTAC\n"
 TREE = "(outgroup:1,(a:0.1,(b:0.1,c:0.1):0.1):0.1);\n"
-# A result as EcoSim 2.1.7 saves it, cut down to the elements the pipeline reads.
-RESULT = f"""<?xml version="1.0" encoding="UTF-8"?>
-<ecosim type="savefile" version="2.1.7+48b2499">
-  <criterion value="3"/>
-  <phylogeny size="4" length="10">
-    <outgroup value="outgroup"/>
-    <tree value="{TREE.strip()}"/>
-  </phylogeny>
-  <hillclimb>
+VERSION = "2.1.7+48b2499"
+HILLCLIMB = """  <hillclimb>
     <result npop="2" omega="0.00747" sigma="0.15709" likelihood="0.017800"/>
   </hillclimb>
-  <demarcation>
+"""
+DEMARCATION = """  <demarcation>
     <ecotypes size="2">
       <ecotype number="1" size="1">
         <member name="a"/>
@@ -37,8 +32,19 @@ RESULT = f"""<?xml version="1.0" encoding="UTF-8"?>
       </ecotype>
     </ecotypes>
   </demarcation>
-</ecosim>
 """
+# A result as EcoSim 2.1.7 saves it, cut down to the elements the pipeline reads.
+RESULT = f"""<?xml version="1.0" encoding="UTF-8"?>
+<ecosim type="savefile" version="{VERSION}">
+  <criterion value="3"/>
+  <phylogeny size="4" length="10">
+    <outgroup value="outgroup"/>
+    <tree value="{TREE.strip()}"/>
+  </phylogeny>
+{HILLCLIMB}{DEMARCATION}</ecosim>
+"""
+# EcoSim saves each stage only if it ran: this is its file when the hill climb did not, and it still exits 0.
+NO_HILLCLIMB = RESULT.replace(HILLCLIMB, "")
 
 
 def fake_java(result_for=lambda fasta_name: RESULT, stdout="", stderr=""):
@@ -59,6 +65,82 @@ def fake_java(result_for=lambda fasta_name: RESULT, stdout="", stderr=""):
 def only(fasta_name):
     """For fake_java: a result for this FASTA and nothing for any other."""
     return lambda name: RESULT if name == fasta_name else None
+
+
+def write_jar(path, version=None):
+    """An ecosim.jar stand-in whose manifest states its version the way the real jar's does."""
+    with zipfile.ZipFile(path, "w") as jar:
+        jar.writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\r\nMain-Class: ecosim.EcotypeSimulation\r\n"
+                     + (f"Implementation-Version: {version}\r\n" if version else "") + "\r\n")
+
+
+class FinishedResultTest(unittest.TestCase):
+    """Which result files a run resumed at step 8 may reuse."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.fasta = Path(tmp.name) / "full_core_genome.fasta"
+        self.fasta.write_text(FASTA)
+        self.tree = Path(tmp.name) / "rooted.nwk"
+        self.tree.write_text(TREE)
+        self.xml = Path(tmp.name) / "full_core_genome_results.xml"
+
+    def finished(self, text, **kwargs):
+        self.xml.write_text(text)
+        return _finished_result(self.xml, self.fasta, self.tree, **kwargs)
+
+    def test_a_complete_result_newer_than_its_inputs_is_finished(self):
+        self.assertTrue(self.finished(RESULT))
+
+    def test_a_result_saved_after_a_stage_failed_is_not_finished(self):
+        cases = {
+            "no hill-climb result": NO_HILLCLIMB,
+            "no demarcated ecotypes": RESULT.replace(DEMARCATION, ""),
+            "nothing but the criterion": f'<ecosim type="savefile" version="{VERSION}"><criterion value="1"/></ecosim>',
+            "an empty root": "<ecosim/>",
+            "another root element": RESULT.replace("<ecosim ", "<project ").replace("</ecosim>", "</project>"),
+            "not an EcoSim file": "<html/>",
+        }
+        for case, text in cases.items():
+            with self.subTest(case):
+                self.assertFalse(self.finished(text))
+
+    def test_a_cut_off_or_empty_file_is_not_finished(self):
+        self.assertFalse(self.finished(RESULT[:400]))
+        self.assertFalse(self.finished(""))
+
+    def test_a_result_older_than_one_of_its_inputs_is_not_finished(self):
+        self.xml.write_text(RESULT)
+        before = self.fasta.stat().st_mtime - 10
+        os.utime(self.xml, (before, before))
+        self.assertFalse(_finished_result(self.xml, self.fasta, self.tree))
+
+    def test_a_result_saved_by_another_ecosim_version_is_not_finished(self):
+        self.assertTrue(self.finished(RESULT, version=VERSION))
+        self.assertFalse(self.finished(RESULT, version="2.1.8+0000000"))
+
+
+class JarVersionTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.jar = Path(tmp.name) / "ecosim.jar"
+
+    def test_reads_the_version_ecosim_writes_into_its_results(self):
+        write_jar(self.jar, VERSION)
+        self.assertEqual(_jar_version(self.jar), VERSION)
+
+    def test_a_jar_that_states_no_version_gives_none(self):
+        write_jar(self.jar)
+        self.assertIsNone(_jar_version(self.jar))
+        self.jar.write_text("")  # not a zip archive at all
+        self.assertIsNone(_jar_version(self.jar))
+        self.assertIsNone(_jar_version(self.jar.with_name("missing.jar")))
+
+    def test_the_bundled_jar_states_its_version(self):
+        # Without it a resumed step 8 cannot tell an older version's results from this one's.
+        self.assertTrue(_jar_version(Path(__file__).resolve().parent.parent / "tools" / "ecosim.jar"))
 
 
 class RunEcosimBatchTest(unittest.TestCase):
@@ -121,6 +203,39 @@ class RunEcosimBatchTest(unittest.TestCase):
         (self.fastas / "sim_species_g1_t1.fasta").write_text(FASTA)
         counts, _ = self.run_batch(fake_java(only("sim_species_g1_t1.fasta")))
         self.assertEqual(counts, (1, 1))
+
+    def test_a_run_that_saved_a_result_without_a_hill_climb_is_a_failure(self):
+        counts, _ = self.run_batch(fake_java(lambda name: NO_HILLCLIMB))
+        self.assertEqual(counts, (0, 1))
+        self.assertFalse(self.xml.exists())
+
+    def test_a_finished_result_is_reused(self):
+        self.run_batch(fake_java())
+        java = fake_java()
+        counts, _ = self.run_batch(java)
+        self.assertEqual((counts, java.started), ((1, 0), []))
+
+    def test_an_incomplete_result_left_by_an_earlier_run_is_run_again(self):
+        self.out.mkdir()
+        self.xml.write_text(NO_HILLCLIMB)
+        java = fake_java()
+        counts, _ = self.run_batch(java)
+        self.assertEqual((counts, java.started), ((1, 0), ["full_core_genome.fasta"]))
+        self.assertEqual(self.xml.read_text(), RESULT)
+
+    def test_a_result_saved_by_the_jar_in_use_is_reused(self):
+        write_jar(self.jar, VERSION)
+        self.run_batch(fake_java())
+        java = fake_java()
+        self.run_batch(java)
+        self.assertEqual(java.started, [])
+
+    def test_a_result_saved_by_another_ecosim_version_is_run_again(self):
+        self.run_batch(fake_java())  # saved as version VERSION
+        write_jar(self.jar, "2.1.8+0000000")  # the jar is upgraded before the run is resumed
+        java = fake_java()
+        counts, _ = self.run_batch(java)
+        self.assertEqual((counts, java.started), ((1, 0), ["full_core_genome.fasta"]))
 
 
 class Step8Test(unittest.TestCase):

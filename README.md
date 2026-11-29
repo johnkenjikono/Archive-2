@@ -404,7 +404,7 @@ python pipeline.py --species "Bacillus subtilis" --start-step 4 \
 
 When resuming, pass both `--outgroup-id` and `--no-auto-outgroup` to skip the NCBI lookups. Use `--outgroup-id outgroup` if an outgroup genome was annotated in the original run.
 
-If EcoSim can't be found or fails on any run, the pipeline stops after step 8 with a non-zero exit status and the rarefaction FASTAs and rooted tree are **kept**, so `--start-step 8` can pick up from there: results that already finished are reused and only the failed runs are repeated. `--start-step 9` instead summarises the results that exist, but it stops if the full core genome result is the one missing, because the plots and niche tests would show a rarefaction replicate in its place (that fallback is for `--no-full-core` runs).
+If EcoSim can't be found or fails on any run, the pipeline stops after step 8 with a non-zero exit status and the rarefaction FASTAs and rooted tree are **kept**, so `--start-step 8` can pick up from there: results that already finished are reused and only the failed runs are repeated. A result is reused only if it is complete (it holds a hill-climb result and demarcated ecotypes) and was saved by the same EcoSim version as the jar now in use, and only by a run that starts at step 8: any run that includes step 7, such as the original command run again, rewrites the rarefaction FASTAs and redoes every EcoSim run. `--start-step 9` instead summarises the results that exist, but it stops if the full core genome result is the one missing, because the plots and niche tests would show a rarefaction replicate in its place (that fallback is for `--no-full-core` runs).
 
 ### All options
 

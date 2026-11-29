@@ -2,6 +2,7 @@ import os
 import shutil
 import subprocess
 import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path
 
 
@@ -20,17 +21,39 @@ def _resolve_ecosim_jar(ecosim_jar=None):
     return None
 
 
-def _finished_result(xml_path, *inputs):
+def _jar_version(jar_path):
+    """The Implementation-Version in the jar's manifest, which EcoSim writes into every result it saves
+    (the root's version attribute). None if the jar does not state one."""
+    try:
+        with zipfile.ZipFile(jar_path) as jar:
+            manifest = jar.read("META-INF/MANIFEST.MF").decode("utf-8", "replace")
+    except (OSError, KeyError, zipfile.BadZipFile):
+        return None
+    for line in manifest.splitlines():
+        if line.startswith("Implementation-Version:"):
+            return line.split(":", 1)[1].strip()
+    return None
+
+
+def _finished_result(xml_path, *inputs, version=None):
     """True if xml_path is a complete EcoSim result at least as new as every input it was built from.
 
-    Lets a rerun of Step 8 (for example after a Modal preemption) skip jobs that already finished.
-    Parsing rejects a file cut off mid-write; the age check stops a result being reused after the
-    alignment or tree behind it was regenerated (Step 7 rewrites the rarefaction FASTAs on each run).
+    Lets a run that starts at Step 8 (--start-step 8) skip jobs that already finished. Any run that includes
+    Step 7 rewrites the rarefaction FASTAs and deletes the old results, so it redoes every EcoSim run.
+    Parsing rejects a file cut off mid-write. EcoSim saves a stage only if it ran, so a file without a
+    hill-climb result or demarcated ecotypes is from a run in which one failed. The age check stops a result
+    being reused after the alignment or tree behind it was regenerated. With version (see _jar_version), a
+    result saved by another EcoSim version is not finished either.
     """
     try:
         if xml_path.stat().st_size == 0:
             return False
-        ET.parse(xml_path)
+        root = ET.parse(xml_path).getroot()
+        if (root.tag != "ecosim" or root.find("hillclimb/result") is None
+                or root.find("demarcation/ecotypes/ecotype") is None):
+            return False
+        if version is not None and root.get("version") != version:
+            return False
         return all(xml_path.stat().st_mtime >= Path(p).stat().st_mtime for p in inputs)
     except (OSError, ET.ParseError):
         return False
@@ -120,6 +143,7 @@ def run_ecosim_batch(
         raise FileNotFoundError(
             "EcoSim jar not found. Set ECOSIM_JAR or pass ecosim_jar=/path/to/ecosim.jar"
         )
+    jar_version = _jar_version(ecosim_jar)
 
     output_path = Path(output_dir).expanduser().resolve()
     output_path.mkdir(parents=True, exist_ok=True)
@@ -158,7 +182,7 @@ def run_ecosim_batch(
 
         xml_output = output_path / f"{fasta_path.stem}_results.xml"
 
-        if _finished_result(xml_output, fasta_path, tree_path):
+        if _finished_result(xml_output, fasta_path, tree_path, version=jar_version):
             print(f"⏭️  Skipping {fasta_path.name}: finished result already at {xml_output.name}")
             succeeded += 1
             skipped += 1
