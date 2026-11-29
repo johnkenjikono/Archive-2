@@ -1186,10 +1186,10 @@ def run_pipeline_for_species(species_name, outgroup_name, args):
         save_pangenome_outputs(roary_dir / "results", pangenome_dir, args.keep)
         write_core_gene_counts(roary_dir / "results", pangenome_dir)
         # Keep annotations when Panaroo finds no core genes, so a rerun needn't redo Bakta.
-        if core_alignment_path.exists() and "annotations" not in args.keep:
-            _cleanup(bakta_dir, "Bakta annotations")
-        else:
+        if not core_alignment_path.exists():
             print(f"No core gene alignment produced; see {roary_dir / 'results' / 'summary_statistics.txt'}", file=sys.stderr)
+        elif "annotations" not in args.keep:
+            _cleanup(bakta_dir, "Bakta annotations")
     else:
         # If starting from step 4+, require an input fasta or use a default one if it exists
         if args.input_fasta:
@@ -1256,8 +1256,13 @@ def run_pipeline_for_species(species_name, outgroup_name, args):
             mptp=args.mptp,
             fastbaps=args.fastbaps,
         )
-        # Steps 4-7 read the alignment, so keep it for a run that stopped before step 8.
-        if args.start_step <= 3 and "panaroo" not in args.keep and args.stop_step >= 8:
+        # Steps 4-7 read the alignment, so keep it for a run that stopped before step 8. The run that gets
+        # through step 8 deletes it, resumed or not; a re-plot (start step 9 or 10) leaves it as it found it.
+        if args.start_step <= 8 <= args.stop_step and "panaroo" not in args.keep:
+            if args.start_step > 3 and (roary_dir / "results" / "core_gene_alignment.aln").exists():
+                # Step 3, which saves what a run keeps, did not run with this run's --keep. Without its
+                # alignment the folder is from a Panaroo run that did not finish, and nothing of it is saved.
+                save_pangenome_outputs(roary_dir / "results", pangenome_dir, args.keep)
             _cleanup(roary_dir, "Panaroo output")
         if args.stop_step < 10:  # the add-ons below need the finished ecotype results
             return
