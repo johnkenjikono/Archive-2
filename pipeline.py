@@ -1637,6 +1637,10 @@ def main():
     if args.replicates < 1 or any(n < 1 for n in args.gene_counts):
         parser.error("--replicates and --gene-counts must be positive")
     # Check now rather than after hours of annotation.
+    workdir = str(Path(args.workdir).resolve())
+    if args.start_step <= 3 <= args.stop_step and any(c.isspace() for c in workdir):
+        parser.error(f"the working directory '{workdir}' has a space in its path, and Panaroo (step 3) fails there: "
+                     "it runs cd-hit and MAFFT through unquoted shell commands. Choose a --workdir without one")
     if args.mask_recombination and args.start_step <= 4 and not gubbins_command():
         parser.error(f"--mask-recombination needs Gubbins: conda env create -f environment-gubbins.yml "
                      f"(the '{GUBBINS_ENV}' env), or run_gubbins.py on PATH")

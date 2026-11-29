@@ -325,7 +325,7 @@ Run it with the `ecotype` environment active (`conda activate ecotype`).
 
 | Window field | Same as |
 |---|---|
-| Working directory | `--workdir` (default: the folder you launched from, resolved to an absolute path) |
+| Working directory | `--workdir` (default: the folder you launched from, resolved to an absolute path). A run that includes step 3 needs a path without spaces |
 | Bakta database folder | `--db` (required for steps 1–2; point at the `db` or `db-light` subfolder) |
 | Threads | `--threads` (default 12) |
 | Bakta parallel jobs | `--bakta-jobs` (leave blank to use `threads // 4`) |
@@ -438,7 +438,8 @@ Outgroup / rooting
   --outgroup-id TEXT       Root on this exact leaf ID (overrides everything else)
 
 Execution
-  -w, --workdir PATH       Where per-species folders are created (default: .)
+  -w, --workdir PATH       Where per-species folders are created (default: .). No space anywhere in its full path
+                           if the run includes step 3: Panaroo fails there, so such a run is refused at the start
   -t, --threads INT        Total threads for Bakta, Panaroo, tree building and EcoSim (default: 12)
   --start-step {1..10}     Step to start from (default: 1)
   --no-dedup               Keep every genome (skip clone collapsing in step 4)
@@ -720,6 +721,7 @@ tools/             Bundled EcoSim
 | `--db ... is required` | Starting at step 1 or 2 needs `--db /path/to/bakta_db/db` |
 | Bakta fails right away | Check that `--db` points to the `db`/`db-light` subfolder, and that `bakta --version` works (with `ecotype` active) |
 | Bakta is killed or the machine swaps | Lower `--bakta-jobs` |
+| `the working directory ... has a space in its path` | Panaroo (step 3) runs cd-hit and MAFFT through unquoted shell commands, so it fails under a folder such as `My Drive`. Pass a `--workdir` (in the window: **Working directory**) whose full path has no space |
 | `Sequences have different lengths` | The input isn't an alignment. Use Panaroo's `core_gene_alignment.aln` or align with MAFFT first |
 | `Outgroup ... could not be matched to any sequence in the alignment` (step 4) or `... to any tree leaf` (step 6) | Pass the exact leaf name with `--outgroup-id` (leaf names are the genome file names, e.g. `GCA_000217655.1` or `outgroup`) |
 | `gene_length (1000) exceeds alignment length` | The core alignment is too short for rarefaction, usually because too few genes are shared. Check the genome set and outgroup |

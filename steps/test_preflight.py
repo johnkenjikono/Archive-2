@@ -3,6 +3,7 @@ What pipeline.main() checks before a run starts. The Anthropic SDK and the progr
 are replaced by stand-ins, so nothing here needs a key, the network or any of the pipeline's tools."""
 import contextlib
 import io
+import subprocess
 import sys
 import tempfile
 import types
@@ -27,18 +28,30 @@ def never_asked():
     raise AssertionError("the Anthropic SDK was consulted")
 
 
-def no_tools(cmd, *args, **kwargs):
-    """Stands in for subprocess.run on a machine with none of the pipeline's programs installed."""
-    raise FileNotFoundError(cmd[0])
+class Tools:
+    """Stands in for subprocess.run. The programs named in `installed` succeed without doing anything and are
+    kept in `started`; any other program is not installed. A script run by Python goes by its file name."""
+
+    def __init__(self, *installed):
+        self.installed = installed
+        self.started = []
+
+    def __call__(self, cmd, *args, **kwargs):
+        cmd = [str(part) for part in cmd]
+        if Path(cmd[1] if cmd[0] == sys.executable else cmd[0]).name not in self.installed:
+            raise FileNotFoundError(cmd[0])
+        self.started.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
 
 
-def run_main(*argv, anthropic=None):
+def run_main(*argv, anthropic=None, tools=None):
     """pipeline.main() as the command line runs it; returns (exit status, everything it printed).
-    anthropic: the module `import anthropic` finds; None means the package is not installed."""
+    anthropic: the module `import anthropic` finds; None means the package is not installed.
+    tools: the Tools that stand in for subprocess.run; by default no program is installed."""
     out = io.StringIO()
     with mock.patch.object(sys, "argv", ["pipeline.py", *map(str, argv)]), \
             mock.patch.dict(sys.modules, {"anthropic": anthropic}), \
-            mock.patch("subprocess.run", no_tools), \
+            mock.patch("subprocess.run", tools or Tools()), \
             contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
         try:
             pipeline.main()
@@ -120,6 +133,45 @@ class ClaudeCredentialTest(unittest.TestCase):
                              anthropic=asked)
         self.assertEqual(code, 0, out)
         self.assertTrue((self.work / "Other_species" / "input").is_dir())
+
+
+class WorkdirPathTest(unittest.TestCase):
+    """Panaroo runs cd-hit and MAFFT through unquoted shell commands, so it fails under a path with a space."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name).resolve()
+        if any(c.isspace() for c in str(self.tmp)):
+            self.skipTest("the temporary folder's own path has a space")
+
+    def panaroo_step(self, workdir):
+        """Step 3 alone on one toy annotation; returns (exit status, output, the Panaroo commands started)."""
+        gff = workdir / "Toy_species" / "intermediate_bakta" / "g1" / "g1.gff3"
+        gff.parent.mkdir(parents=True)
+        gff.write_text("")
+        tools = Tools("panaroo_patched.py")
+        code, out = run_main("--species", "Toy species", "--workdir", workdir, "--no-auto-outgroup",
+                             "--start-step", 3, "--stop-step", 3, tools=tools)
+        return code, out, tools.started
+
+    def test_a_workdir_with_a_space_is_refused_before_panaroo_is_started(self):
+        code, out, panaroo = self.panaroo_step(self.tmp / "has space")
+        self.assertEqual(panaroo, [])  # it was started with -o <...>/has space/Toy_species/output_roary/results
+        self.assertEqual(code, 2, out)
+        self.assertIn("space", out)
+
+    def test_a_workdir_without_a_space_still_runs_panaroo(self):
+        code, out, panaroo = self.panaroo_step(self.tmp / "no_space")
+        self.assertNotEqual(code, 2, out)
+        self.assertEqual(len(panaroo), 1, out)
+
+    def test_a_space_is_no_obstacle_when_panaroo_is_not_in_the_run(self):
+        # e.g. the later steps on an alignment or on results that sit in a folder with a space in its name
+        code, out = run_main("--species", "Toy species", "--workdir", self.tmp / "has space", "--no-auto-outgroup",
+                             "--outgroup-id", "outgroup", "--start-step", 9, "--stop-step", 9)
+        self.assertNotEqual(code, 2, out)
+        self.assertTrue((self.tmp / "has space" / "Toy_species").is_dir())
 
 
 if __name__ == "__main__":

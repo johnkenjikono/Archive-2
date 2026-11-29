@@ -175,6 +175,16 @@ class ValidateFormTests(unittest.TestCase):
         self.assertIn("The stop step must not come before the start step.", errors)
         self.assertEqual(validate_form(FormValues(mode="species", species="X", start_step=8, stop_step=8)), [])
 
+    def test_workdir_with_a_space_is_refused_when_panaroo_will_run(self):
+        # Panaroo (step 3) fails under a path with a space, hours into the run; pipeline.py refuses it as well.
+        with tempfile.TemporaryDirectory() as tmp:
+            spaced = FormValues(mode="species", species="X", workdir="/data/my runs", db=tmp)
+            self.assertTrue(any("space" in error for error in validate_form(spaced)))
+            unspaced = FormValues(mode="species", species="X", workdir="/data/my_runs", db=tmp)
+            self.assertEqual(validate_form(unspaced), [])
+        later_steps = FormValues(mode="species", species="X", workdir="/data/my runs", start_step=8)
+        self.assertEqual(validate_form(later_steps), [])
+
     def test_ani_needs_step_2_or_an_existing_table(self):
         with tempfile.TemporaryDirectory() as tmp:
             values = FormValues(mode="species", species="X", start_step=8, workdir=tmp, ani=True)

@@ -361,6 +361,10 @@ def validate_form(values: FormValues) -> list[str]:
 
     if values.stop_step < values.start_step:
         errors.append("The stop step must not come before the start step.")
+    # Panaroo runs cd-hit and MAFFT through unquoted shell commands; pipeline.py refuses such a run as well.
+    if values.start_step <= 3 <= values.stop_step and any(c.isspace() for c in values.workdir):
+        errors.append("The working directory has a space in its path, and Panaroo (step 3) fails there. "
+                      "Choose a folder whose full path has none.")
     # ponytail: CSV batches check this per species folder at run time instead.
     if values.ani and values.start_step > 2 and values.mode != "csv" \
             and not (results_dir(values) / "fastani.tsv").is_file():
