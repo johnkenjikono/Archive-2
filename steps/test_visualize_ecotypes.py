@@ -1,4 +1,5 @@
 """Run from the repo root: python -m unittest steps.test_visualize_ecotypes"""
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -51,6 +52,23 @@ class TracksFigureTest(unittest.TestCase):
         # The color bar and its labels sit under the support columns, on the page.
         self.assertLess(bar.get_tightbbox().y1, grid.get_window_extent().y0)
         self.assertGreater(bar.get_tightbbox().y0, 0)
+
+    def test_every_ecotype_label_has_a_line_of_its_own_beside_the_tips(self):
+        sizes = [2] * 10 + [1] * 20  # 30 ecotypes on 40 tips: more labels than a 6 inch figure has lines for
+        fig = tracks_figure(self, sizes)
+        track = fig.axes[2]
+        rows = [text.get_position()[1] for text in track.texts if re.fullmatch(r"E\d+", text.get_text())]
+        self.assertEqual(len(rows), len(sizes))
+        self.assertGreaterEqual(min(rows), 0)
+        self.assertLessEqual(max(rows), sum(sizes) + 1)
+        # In ecotype order down the page, each at least a text line (0.135 inch) below the one before.
+        inches = [track.transData.transform((0, row))[1] / fig.dpi for row in rows]
+        for upper, lower in zip(inches, inches[1:]):
+            self.assertGreaterEqual(round(upper - lower, 6), 0.135)
+
+    def test_a_figure_with_room_for_its_labels_keeps_its_height(self):
+        fig = tracks_figure(self, [30, 25, 20, 20, 18, 15, 12, 10, 9, 8, 8, 7, 4, 3])  # 189 tips
+        self.assertAlmostEqual(fig.get_figheight(), 1.8 + 0.55 + 0.035 * 189)
 
 
 class PlotFolderTest(unittest.TestCase):

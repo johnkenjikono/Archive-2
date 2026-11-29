@@ -481,7 +481,10 @@ def plot_ecotype_tracks(xml_path, out_png, rarefaction, clone_map_path=None, out
     extra = {t.name: len(data["clone_map"].get(t.name, [t.name])) - 1 for t in tips}
 
     top_in, bottom_in = 1.8, 0.55
-    fig_h = max(6.0, top_in + bottom_in + 0.035 * n_tips)
+    blocks = _runs([ecotype_of.get(t.name) for t in tips])
+    # Tall enough for the tips, and for the block labels: one 0.135 inch line each within rows 0 to n_tips + 1.
+    fig_h = max(6.0, top_in + bottom_in + 0.035 * n_tips,
+                top_in + bottom_in + 0.135 * len(blocks) * (n_tips + 4) / (n_tips + 1))
     fig = plt.figure(figsize=(15, fig_h))
     grid_spec = fig.add_gridspec(1, 5, width_ratios=[6.5, 0.35, 1.5, 1.1, 2.4], wspace=0.04, left=0.02, right=0.98,
                                  top=1 - top_in / fig_h, bottom=bottom_in / fig_h)
@@ -504,7 +507,6 @@ def plot_ecotype_tracks(xml_path, out_png, rarefaction, clone_map_path=None, out
     ax_tree.text(bar / 2, n_tips + 2.5, f"{bar:g} subst./site", ha="center", va="top", fontsize=8, color=MIXED_COLOR)
     ax_tree.set_xlim(-xmax * 0.01, xmax * 1.01)
 
-    blocks = _runs([ecotype_of.get(t.name) for t in tips])
     gene_counts = rarefaction["gene_counts"]
     for eco, i0, i1 in blocks:
         strip_color = UNASSIGNED_COLOR if eco is None else data["palette"].get(eco, SINGLETON_COLOR)
