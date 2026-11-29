@@ -1,12 +1,20 @@
 """Run from the repo root: python -m unittest steps.test_outgroup"""
+import os
 import random
+import stat
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
+from Bio import Phylo
+
 from steps import download_outgroup
 from steps.download_outgroup import select_outgroup
+from steps.move_largest_numeric import move_largest_numeric_to_top
+from steps.reroot_tree import _resolve_outgroup_name
 
 INGROUP = [Path(f"/x/g{i}.fna") for i in (1, 2, 3)]
 WITHIN = {("g1", "g2"): 99.5, ("g1", "g3"): 99.0, ("g2", "g3"): 99.2}  # ingroup minimum 99.0
@@ -48,6 +56,93 @@ class OutgroupLeafTest(unittest.TestCase):
             self.assertEqual(_outgroup_leaf(tree, "GCF_000003.2"), "GCA_000003.2")
             self.assertEqual(_outgroup_leaf(tree, "GCA_000001.1.fna"), "GCA_000001.1")
             self.assertIsNone(_outgroup_leaf(tree, None))
+
+
+# Sampled genomes are GenBank (GCA_) assemblies; GCA_900009.1 has the largest accession number.
+SAMPLED = ["GCA_000001.1", "GCA_900009.1", "GCA_000003.2", "GCA_000004.1"]
+UNROOTED = "((GCA_000001.1:0.1,GCA_900009.1:0.1):0.1,GCA_000003.2:0.1,GCA_000004.1:0.1);\n"
+
+
+def write_alignment(folder):
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "core_gene_alignment.aln").write_text("".join(f">{n}\n{base * 8}\n" for n, base in zip(SAMPLED, "ACGT")))
+    (folder / "core_alignment_header.embl").write_text("")
+    return folder / "core_gene_alignment.aln"
+
+
+def first_id(fasta):
+    return Path(fasta).read_text().split()[0][1:]
+
+
+def root_leaves(tree):
+    """The leaves hanging directly off the root: after step 6, the genome the tree is rooted on."""
+    return [c.name for c in Phylo.read(tree, "newick").root.clades if c.is_terminal()]
+
+
+class Step4RootTest(unittest.TestCase):
+    """EcoSim takes the first FASTA record as its outgroup, so step 4 has to put first the genome
+    that steps 4b-6 resolve the root id to."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+        self.alignment = write_alignment(self.base)
+        self.sorted = self.base / "sorted.fasta"
+
+    def test_root_id_is_matched_the_way_step_6_matches_it(self):
+        for target in ("GCF_000003.2", "GCA_000003.2.fna", "GCA_000003.2.fasta", "GCA_000003.2"):
+            with self.subTest(target=target):
+                self.assertTrue(move_largest_numeric_to_top(str(self.alignment), str(self.sorted), target_id=target))
+                self.assertEqual(first_id(self.sorted), _resolve_outgroup_name(target, SAMPLED))
+                self.assertEqual(first_id(self.sorted), "GCA_000003.2")
+
+    def test_unmatched_root_id_does_not_fall_back_to_another_genome(self):
+        self.assertFalse(move_largest_numeric_to_top(str(self.alignment), str(self.sorted), target_id="GCF_000777.1"))
+        self.assertFalse(self.sorted.exists())
+
+    def test_first_record_is_the_leaf_the_tree_is_rooted_on(self):
+        from pipeline import run_tree_pipeline
+        temp = self.base / "pipeline_temp_core_gene_alignment"
+        (temp / "trees_final").mkdir(parents=True)
+        (temp / "trees_final" / "core_gene_alignment_sorted_tree.nwk").write_text(UNROOTED)  # as step 5 leaves it
+        run_tree_pipeline(str(self.alignment), 4, "GCF_000003.2", str(self.base), threads=1, stop_step=6)
+        self.assertEqual(root_leaves(self.base / "rerooted_trees" / "core_gene_alignment.nwk"),
+                         [first_id(temp / "tree_rdy_fastas" / "core_gene_alignment_sorted.fasta")])
+
+
+class TypeStrainRootTest(unittest.TestCase):
+    """pipeline.py without an outgroup, against a fake `datasets` CLI that names the reference genome."""
+
+    def run_steps_4_to_6(self, reference):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        work = Path(tmp.name)
+        folder = work / "Test_species"
+        write_alignment(folder / "output_roary" / "results")
+        temp = folder / "pipeline_temp_core_gene_alignment"
+        (temp / "trees_final").mkdir(parents=True)
+        (temp / "trees_final" / "core_gene_alignment_sorted_tree.nwk").write_text(UNROOTED)  # as step 5 leaves it
+        fake = work / "bin" / "datasets"
+        fake.parent.mkdir()
+        fake.write_text(f"""#!/bin/sh
+echo '{{"accession":"{reference}","organism":{{"organism_name":"Test species"}},"assembly_info":{{"refseq_category":"reference genome"}}}}'
+""")
+        fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+        env = {**os.environ, "PATH": f"{fake.parent}{os.pathsep}{os.environ['PATH']}"}
+        repo = Path(__file__).resolve().parent.parent
+        done = subprocess.run([sys.executable, str(repo / "pipeline.py"), "--species", "Test species", "--workdir", str(work),
+                               "--start-step", "4", "--stop-step", "6", "--no-auto-outgroup", "--threads", "1"],
+                              capture_output=True, text=True, env=env)
+        self.assertEqual(done.returncode, 0, done.stdout[-2000:] + done.stderr[-2000:])
+        return (first_id(temp / "tree_rdy_fastas" / "core_gene_alignment_sorted.fasta"),
+                root_leaves(folder / "rerooted_trees" / "Test species.nwk"))
+
+    def test_sampled_reference_genome_is_the_root(self):
+        self.assertEqual(self.run_steps_4_to_6("GCF_000003.2"), ("GCA_000003.2", ["GCA_000003.2"]))
+
+    def test_unsampled_reference_genome_falls_back_to_the_largest_accession(self):
+        self.assertEqual(self.run_steps_4_to_6("GCF_000777.1"), ("GCA_900009.1", ["GCA_900009.1"]))
 
 
 class AnnotatedOutgroupTest(unittest.TestCase):

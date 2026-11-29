@@ -415,6 +415,11 @@ def _outgroup_leaf(tree_path, outgroup_id):
         return None
     return _resolve_outgroup_name(outgroup_id, [t.name for t in Phylo.read(tree_path, "newick").get_terminals()])
 
+def _sampled_genome(alignment_path, accession):
+    """The alignment record an accession names, matched as steps 4-6 match the root; None if it was not sampled."""
+    with open(alignment_path) as handle:
+        return _resolve_outgroup_name(accession, [title.split(None, 1)[0] for title, _ in SimpleFastaParser(handle)])
+
 
 def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tree_name=None, threads=8, dedup=True,
                       clone_threshold=DEFAULT_CLONE_THRESHOLD,
@@ -487,7 +492,7 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
         print(f"--- 4. Placing outgroup at the top ---")
         moved_ok = move_largest_numeric_to_top(input_fasta, sorted_fasta, target_id=outgroup_id)
         if not moved_ok:
-            print("Tree pipeline requires a Panaroo core-gene alignment with equal-length sequences.")
+            print("Tree pipeline requires a Panaroo core-gene alignment with equal-length sequences that includes the outgroup.")
             print("Please inspect the Panaroo output in output_roary/results/core_gene_alignment.aln.")
             sys.exit(1)
         # In place: make_trees_batch builds a tree for every .fasta in temp_tree_rdy.
@@ -1117,7 +1122,13 @@ def run_pipeline_for_species(species_name, outgroup_name, args):
         else:
             print(f"\n--- Auto-detecting typestrain for {species_name} ---")
             ts_acc, ts_org = find_typestrain(species_name)
-            if ts_acc:
+            # Steps 8-10 run without the alignment; by then the tree is already rooted.
+            if ts_acc and core_alignment_path.exists() and not _sampled_genome(core_alignment_path, ts_acc):
+                # Root priority (README): a reference genome that was not sampled gives way to the largest accession.
+                print(f"Typestrain {ts_org} ({ts_acc}) is not among the sampled genomes; "
+                      "rooting on the largest accession number instead.")
+                ts_acc = None
+            elif ts_acc:
                 print(f"No external outgroup; using typestrain {ts_org} ({ts_acc}) as tree root.")
             else:
                 print("Could not identify typestrain from NCBI.")
