@@ -74,6 +74,7 @@ def _default_ecosim_dir():
 ECOSIM_DIR = os.environ.get("ECOSIM_DIR") or str(_default_ecosim_dir())
 
 # Default cap on genomes annotated/clustered: 200 sampled + the outgroup. Raised by --sample-size and --oversample.
+# Applied only to a run that starts at step 1.
 MAX_GFF_FILES = 201
 
 PANGENOME_FILES = (
@@ -1174,7 +1175,9 @@ def run_pipeline_for_species(species_name, outgroup_name, args):
         # Ensure deterministic ordering and cap the number of files Bakta will process
         fasta_files = _outgroup_first(fasta_files)
         max_files = max(MAX_GFF_FILES, oversampled_size(args.sample_size, args.oversample) + 1)
-        if len(fasta_files) > max_files:
+        # The cap is what this run's own step 1 downloads. A local genome folder or a resume was not sized
+        # by this invocation's --sample-size, so every genome present is used (as with the trim in step 4).
+        if args.start_step <= 1 and len(fasta_files) > max_files:
             print(f"Found {len(fasta_files)} FASTA files; limiting to first {max_files} for Bakta processing.")
             fasta_files = fasta_files[:max_files]
 
@@ -1214,7 +1217,7 @@ def run_pipeline_for_species(species_name, outgroup_name, args):
         # Ensure deterministic ordering and cap the number of GFF files Panaroo will process
         gff_files = _outgroup_first(gff_files)
         max_files = max(MAX_GFF_FILES, oversampled_size(args.sample_size, args.oversample) + 1)
-        if len(gff_files) > max_files:
+        if args.start_step <= 1 and len(gff_files) > max_files:  # as for Bakta above
             print(f"Found {len(gff_files)} GFF3 files; limiting to first {max_files} for Panaroo processing.")
             gff_files = gff_files[:max_files]
 

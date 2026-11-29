@@ -21,21 +21,42 @@ class FakeTools:
     """Stands in for the external programs behind subprocess.run, so that none of them is started.
 
     `datasets summary` lists the assemblies given here for a taxon, and `datasets download` writes a zip
-    laid out like NCBI's for the accessions it is asked for. Every other program is "not installed".
+    laid out like NCBI's for the accessions it is asked for. `bakta` writes an empty .gff3 for its genome,
+    and Panaroo (run through steps/panaroo_patched.py) writes a core alignment with one row per .gff3.
+    Every other program is "not installed".
     """
 
-    def __init__(self, assemblies):
-        self.assemblies = assemblies  # {taxon: [accession, ...]}
-        self.corrupt = set()          # accessions whose genome is damaged inside the zip
+    def __init__(self, assemblies=None):
+        self.assemblies = assemblies or {}  # {taxon: [accession, ...]}
+        self.corrupt = set()                # accessions whose genome is damaged inside the zip
+        self.annotated = []                 # genomes Bakta was run on
+        self.panaroo_genomes = None         # genomes Panaroo was given, in order
 
-    def __call__(self, cmd, check=False, **kwargs):
+    def __call__(self, cmd, check=False, cwd=None, **kwargs):
         cmd = [str(part) for part in cmd]
-        if cmd[0] != "datasets":
+        if cmd[0] == "datasets":
+            code, out, err = self.summary(cmd) if cmd[1] == "summary" else self.download(cmd)
+        elif cmd[0] == "bakta":
+            code, out, err = self.bakta(cmd)
+        elif cmd[1:2] and cmd[1].endswith("panaroo_patched.py"):
+            code, out, err = self.panaroo(cmd, cwd)
+        else:
             raise FileNotFoundError(cmd[0])
-        code, out, err = self.summary(cmd) if cmd[1] == "summary" else self.download(cmd)
         if check and code:
             raise subprocess.CalledProcessError(code, cmd, output=out, stderr=err)
         return subprocess.CompletedProcess(cmd, code, out, err)
+
+    def bakta(self, cmd):
+        prefix = cmd[cmd.index("--prefix") + 1]
+        self.annotated.append(prefix)
+        (Path(cmd[cmd.index("--output") + 1]) / f"{prefix}.gff3").write_text("")
+        return 0, "", ""
+
+    def panaroo(self, cmd, cwd):
+        self.panaroo_genomes = [Path(gff).stem for gff in cmd[cmd.index("-i") + 1:cmd.index("-o")]]
+        results = Path(cwd or ".") / cmd[cmd.index("-o") + 1]
+        (results / "core_gene_alignment.aln").write_text("".join(f">{g}\nACGT\n" for g in self.panaroo_genomes))
+        return 0, "", ""
 
     def summary(self, cmd):
         accessions = self.assemblies.get(cmd[cmd.index("taxon") + 1], [])
@@ -142,6 +163,50 @@ class DownloadScratchTest(unittest.TestCase):
         self.assertEqual(os.listdir(self.launch_dir), [])
         folders = [path.name for path in (self.work / "Fake_alpha").iterdir() if path.is_dir()]
         self.assertEqual(folders, ["input"])  # the folder it unpacked in is gone
+
+
+class GenomeCapTest(unittest.TestCase):
+    """The cap on genomes annotated and clustered is this run's own download count (230 + the outgroup
+    by default), so it binds only a run that downloads. A local genome folder, or a resume that does not
+    repeat --sample-size, used to lose every genome past the first 231 by file name."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.work = Path(tmp.name)
+        self.species = self.work / "Test_species"
+        self.genomes = [f"GCA_{i:09d}.1" for i in range(1, 241)]
+        self.tools = FakeTools({"Test species": ["GCA_900000001.1", "GCA_900000002.1"]})
+        for patcher in (mock.patch.object(subprocess, "run", self.tools),
+                        mock.patch.object(pipeline.shutil, "which", return_value="datasets")):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def pipeline(self, *flags):
+        code, out = run_main("--species", "Test species", "--workdir", self.work, "--no-auto-outgroup", *flags)
+        self.assertEqual(code, 0, out)
+
+    def seed_input(self):
+        (self.species / "input").mkdir(parents=True)
+        for name in self.genomes:
+            (self.species / "input" / f"{name}.fna").write_text(f">{name}\nACGT\n")
+
+    def test_start_at_step_2_annotates_every_genome_present(self):
+        self.seed_input()
+        self.pipeline("--start-step", 2, "--stop-step", 2, "--db", self.work)
+        self.assertEqual(sorted(self.tools.annotated), self.genomes)
+
+    def test_start_at_step_3_gives_panaroo_every_annotation(self):
+        for name in self.genomes:
+            (self.species / "intermediate_bakta" / name).mkdir(parents=True)
+            (self.species / "intermediate_bakta" / name / f"{name}.gff3").write_text("")
+        self.pipeline("--start-step", 3, "--stop-step", 3)
+        self.assertEqual(self.tools.panaroo_genomes, self.genomes)
+
+    def test_a_run_that_downloads_keeps_its_cap(self):
+        self.seed_input()  # genomes an earlier run left in input/, beside the two this run downloads
+        self.pipeline("--sample-size", 2, "--oversample", 0, "--stop-step", 2, "--db", self.work)
+        self.assertLessEqual(len(self.tools.annotated), pipeline.MAX_GFF_FILES)
 
 
 if __name__ == "__main__":
