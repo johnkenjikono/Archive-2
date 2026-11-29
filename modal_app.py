@@ -5,6 +5,9 @@ One run:   modal run --detach modal_app.py --species "Treponema pallidum" --outg
            (--detach is required: the command returns at once and the run continues on Modal)
 Batch:     modal run modal_app.py --csv-file species.csv         (one container per species, in parallel)
 Results:   modal volume get ecotype-results Treponema_pallidum/ecosim_output_core_gene_alignment .
+Not here:  --niche and --adaptml (no Anthropic key reaches the container, so the run stops when it starts), the
+           --papers summaries, and --gmyc, --fastbaps, --treecluster, --mptp, --poppunk, --popcogent (R and those
+           tools are not in the image, so each only prints a warning). See "On Modal" in the README.
 """
 import shlex
 import subprocess
