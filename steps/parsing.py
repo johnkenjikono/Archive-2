@@ -3,7 +3,7 @@ import re
 import statistics
 import xml.etree.ElementTree as ET
 from collections import Counter
-from math import comb
+from math import comb, isfinite
 from pathlib import Path
 
 try:
@@ -13,6 +13,10 @@ except ImportError:  # run as a script: python steps/parsing.py
 
 _RAREFACTION_RE = re.compile(r"_g(\d+)_t(\d+)")
 FULL_CORE_XML = f"{FULL_CORE_NAME}_results.xml"
+# EcoSim's names for <criterion value>, its fit tolerance: a simulation counts towards the likelihood when
+# its bin counts are within this factor of the observed ones. A run starts at 3 and EcoSim lowers it each
+# time the hill climb ends with zero likelihood.
+_CRITERION_LABELS = {"1": "5.00x", "2": "2.00x", "3": "1.50x", "4": "1.25x", "5": "1.10x", "6": "1.05x"}
 
 def replicate_key(filename):
     """(gene_count, trial) from a rarefaction file name; ("full", "") for the full core genome."""
@@ -48,11 +52,23 @@ def load_clone_map(clone_map_path):
                 groups.setdefault(row["representative"], []).append(row["member"])
     return groups
 
+def _fit_ok(hillclimb):
+    """False when the hill climb found no fit: no result, a likelihood at or below 1e-6 (EcoSim's own test
+    for "zero likelihood"), or an npop, omega or sigma that is not a finite number."""
+    try:
+        likelihood, *parameters = (float(hillclimb.get(name)) for name in ("likelihood", "npop", "omega", "sigma"))
+    except (AttributeError, TypeError, ValueError):  # no <hillclimb> result, or one without these attributes
+        return False
+    return likelihood > 1e-6 and all(isfinite(value) for value in parameters)
+
 def parse_ecosim_xml(file_path):
     """
     Parse one EcoSim result XML into a dict with the outgroup, the newick tree
     EcoSim ran on, the hill-climb npop/omega/sigma, and the demarcated ecotypes
     as [{"number", "members": [...]}, ...]. Returns None if the XML is invalid.
+
+    criterion, likelihood and fit_ok say how well the hill climb fitted: EcoSim saves
+    a result and demarcates ecotypes from it even when it found no fit at all.
     """
     try:
         root = ET.parse(file_path).getroot()
@@ -63,6 +79,8 @@ def parse_ecosim_xml(file_path):
     outgroup = root.find("./phylogeny/outgroup")
     tree = root.find("./phylogeny/tree")
     hillclimb = root.find("./hillclimb/result")
+    criterion = root.find("./criterion")
+    criterion = criterion.get("value") if criterion is not None else None
 
     def ci(name):
         lower, upper = root.find(f"./{name}CI/lower"), root.find(f"./{name}CI/upper")
@@ -83,6 +101,10 @@ def parse_ecosim_xml(file_path):
         "npop_ci": ci("npop"),
         "omega_ci": ci("omega"),
         "sigma_ci": ci("sigma"),
+        # The fit tolerance EcoSim ended at (as it labels it, e.g. "1.50x") and the likelihood it reached there
+        "criterion": _CRITERION_LABELS.get(criterion, criterion),
+        "likelihood": hillclimb.get("likelihood") if hillclimb is not None else None,
+        "fit_ok": _fit_ok(hillclimb),
         "ecotypes": ecotypes,
     }
 
@@ -152,9 +174,11 @@ def compare_to_full_core(folder_path):
     (full_core_genome_results.xml). Writes, into folder_path:
 
     - rarefaction_comparison.csv: per replicate, its ecotype count, the full-core
-      count, the adjusted Rand index between the two demarcations, and the share of
-      full-core ecotypes it recovers with exactly the same members.
-    - rarefaction_by_gene_count.csv: the same, summarised per gene count.
+      count, the adjusted Rand index between the two demarcations, the share of
+      full-core ecotypes it recovers with exactly the same members, and its fit
+      (criterion, fit_ok; see parse_ecosim_xml).
+    - rarefaction_by_gene_count.csv: the same, summarised per gene count. Replicates
+      that did not fit are counted in failed_fits and are part of every average.
     - ecotype_support.csv: for each full-core ecotype, how often each gene count
       recovers it exactly (a confidence level for that ecotype).
 
@@ -170,7 +194,7 @@ def compare_to_full_core(folder_path):
     full_labels = {m: eco["number"] for eco in full["ecotypes"] for m in eco["members"]}
     full_sets = {eco["number"]: frozenset(eco["members"]) for eco in full["ecotypes"]}
 
-    replicates = []  # (gene_count, trial, file, n_ecotypes, ari, recovered_set)
+    replicates = []  # (gene_count, trial, file, n_ecotypes, ari, recovered_set, criterion, fit_ok)
     for xml_file in sorted(folder.glob("*.xml")):
         gene_count, trial = replicate_key(xml_file.name)
         if gene_count in ("", "full"):
@@ -182,7 +206,8 @@ def compare_to_full_core(folder_path):
         sets = {frozenset(eco["members"]) for eco in result["ecotypes"]}
         recovered = {num for num, members in full_sets.items() if members in sets}
         replicates.append((int(gene_count), int(trial), xml_file.name, len(result["ecotypes"]),
-                           _adjusted_rand_index(full_labels, labels), recovered))
+                           _adjusted_rand_index(full_labels, labels), recovered,
+                           result["criterion"], result["fit_ok"]))
     if not replicates:
         return []
     replicates.sort()
@@ -195,10 +220,11 @@ def compare_to_full_core(folder_path):
     with open(per_replicate, "w", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(["file", "gene_count", "trial", "ecotype_count", "full_core_ecotype_count",
-                         "difference", "adjusted_rand_index", "full_core_ecotypes_recovered"])
-        for gene_count, trial, name, count, ari, recovered in replicates:
+                         "difference", "adjusted_rand_index", "full_core_ecotypes_recovered",
+                         "criterion", "fit_ok"])
+        for gene_count, trial, name, count, ari, recovered, criterion, fit_ok in replicates:
             writer.writerow([name, gene_count, trial, count, n_full, count - n_full,
-                             fmt(ari), fmt(len(recovered) / n_full)])
+                             fmt(ari), fmt(len(recovered) / n_full), criterion, fit_ok])
 
     gene_counts = sorted({r[0] for r in replicates})
     by_count = {g: [r for r in replicates if r[0] == g] for g in gene_counts}
@@ -207,14 +233,15 @@ def compare_to_full_core(folder_path):
         writer = csv.writer(f)
         writer.writerow(["gene_count", "replicates", "mean_ecotypes", "median_ecotypes", "min_ecotypes",
                          "max_ecotypes", "full_core_ecotype_count", "mean_adjusted_rand_index",
-                         "mean_full_core_ecotypes_recovered"])
+                         "mean_full_core_ecotypes_recovered", "failed_fits"])
         for g, reps in by_count.items():
             counts = [r[3] for r in reps]
             aris = [r[4] for r in reps if r[4] is not None]
             writer.writerow([g, len(reps), fmt(statistics.mean(counts)), statistics.median(counts),
                              min(counts), max(counts), n_full,
                              fmt(statistics.mean(aris)) if aris else "",
-                             fmt(statistics.mean(len(r[5]) / n_full for r in reps))])
+                             fmt(statistics.mean(len(r[5]) / n_full for r in reps)),
+                             sum(not r[7] for r in reps)])
 
     support = folder / "ecotype_support.csv"
     with open(support, "w", newline="") as f:
