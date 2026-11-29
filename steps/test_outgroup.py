@@ -145,6 +145,29 @@ echo '{{"accession":"{reference}","organism":{{"organism_name":"Test species"}},
         self.assertEqual(self.run_steps_4_to_6("GCF_000777.1"), ("GCA_900009.1", ["GCA_900009.1"]))
 
 
+class Step6RootTest(unittest.TestCase):
+    """Step 6 in a species folder that still holds an earlier run's rooted tree (it is kept by default)."""
+
+    def test_failed_rooting_stops_the_run_despite_an_earlier_rooted_tree(self):
+        from pipeline import run_tree_pipeline
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name)
+        alignment = write_alignment(base)
+        temp = base / "pipeline_temp_core_gene_alignment"  # as steps 4 and 5 leave it
+        (temp / "tree_rdy_fastas").mkdir(parents=True)
+        (temp / "tree_rdy_fastas" / "core_gene_alignment_sorted.fasta").write_text(alignment.read_text())
+        (temp / "trees_final").mkdir()
+        (temp / "trees_final" / "core_gene_alignment_sorted_tree.nwk").write_text(UNROOTED)
+        earlier = base / "rerooted_trees" / "core_gene_alignment.nwk"
+        earlier.parent.mkdir()
+        earlier.write_text("(outgroup:1,(old1:0.1,old2:0.1):0.1);\n")
+        with self.assertRaises(SystemExit) as stopped:
+            # No leaf has this id, so the new tree cannot be rooted.
+            run_tree_pipeline(str(alignment), 6, "GCF_000777.1", str(base), threads=1, stop_step=6)
+        self.assertEqual(stopped.exception.code, 1)
+
+
 class AnnotatedOutgroupTest(unittest.TestCase):
     """Folders from before outgroup.json: is the 'outgroup' genome already in the run's data?"""
     def check(self, files, input_fasta=None):
