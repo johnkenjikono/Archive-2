@@ -750,10 +750,14 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
                 print(f"Warning: GMYC failed: {exc}", file=sys.stderr)
         if med:
             print("\n--- Minimum Entropy Decomposition on the core alignment ---")
+            med_dir = os.path.join(base_dir, f"med_output_{species_name}")
             try:
+                # run_med removes an earlier run's membership itself, but the check below fails before it is called.
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(os.path.join(med_dir, "ecotype_membership.csv"))
                 if not os.path.exists(sorted_fasta):
                     raise FileNotFoundError(f"{sorted_fasta} is gone; start at step 4 or earlier with --med")
-                run_med(sorted_fasta, os.path.join(base_dir, f"med_output_{species_name}"),
+                run_med(sorted_fasta, med_dir,
                         outgroup=_outgroup_leaf(rerooted_tree, outgroup_id), clone_map=clone_map_path)
             except Exception as exc:
                 print(f"Warning: MED failed: {exc}", file=sys.stderr)

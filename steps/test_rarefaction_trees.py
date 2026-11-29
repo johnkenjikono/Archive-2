@@ -131,6 +131,16 @@ class RarefactionTreeModeTest(unittest.TestCase):
         # The labels are per genome, whatever its ecotype, and the interactive tree shows them.
         self.assertTrue((self.out / "genome_metadata.csv").exists())
 
+    def test_step_8_med_without_its_alignment_leaves_no_earlier_membership(self):
+        self.run_steps()
+        membership = self.base / "med_output_core_gene_alignment" / "ecotype_membership.csv"
+        membership.parent.mkdir()
+        membership.write_text("old")
+        # A finished run deletes pipeline_temp_*/, and with it the sorted FASTA that MED reads.
+        shutil.rmtree(self.base / "pipeline_temp_core_gene_alignment")
+        self.run_steps(start_step=8, med=True)
+        self.assertFalse(membership.exists())  # the niche tests would read it as this run's
+
     def test_shared_tree_resume_at_step_8_reruns_results_made_on_per_draw_trees(self):
         self.run_steps(shared_tree=False)
         self.out.mkdir(exist_ok=True)
