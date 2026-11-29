@@ -32,8 +32,12 @@ def check_r():
 def run_gmyc(tree_path, out_dir, outgroup=None, clone_map=None):
     """Run GMYC on tree_path, dropping the outgroup tip. clone_map (dedup_clones.py's clone_groups.csv)
     gives collapsed genomes their representative's cluster. Returns the gmyc_membership.csv path."""
-    rscript = check_r()
     out_dir = Path(out_dir)
+    # Before anything can fail: the niche tests read whatever membership is here, so a failed rerun
+    # must not leave an earlier run's.
+    for name in ("gmyc_membership.csv", "gmyc_clusters.csv", "gmyc_summary.csv"):
+        (out_dir / name).unlink(missing_ok=True)
+    rscript = check_r()
     out_dir.mkdir(parents=True, exist_ok=True)
     run = subprocess.run([rscript, str(R_SCRIPT), str(tree_path), str(out_dir)] + ([outgroup] if outgroup else []),
                          capture_output=True, text=True)

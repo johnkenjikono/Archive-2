@@ -137,6 +137,10 @@ def run_med(alignment_fasta, out_dir, outgroup=None, clone_map=None, m=0.3, d=3,
     if any(out_dir.glob("*_results.xml")):
         raise ValueError(f"{out_dir} holds EcoSim results; give MED its own folder so its membership "
                          "does not overwrite EcoSim's")
+    # Before anything can fail: the niche tests read whatever membership is here, so a failed rerun
+    # must not leave an earlier run's.
+    for name in ("ecotype_membership.csv", "med_summary.txt"):
+        (out_dir / name).unlink(missing_ok=True)
     names, length, matrix = read_variable_columns(alignment_fasta, outgroup)
     M = max(4, round(len(names) / 5000)) if M is None else M
     final, outliers = decompose(matrix, m, d, M)

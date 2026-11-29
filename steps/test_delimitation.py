@@ -10,9 +10,11 @@ from pathlib import Path
 
 from unittest import mock
 
-from steps import delimitation
+from steps import delimitation, gmyc
 from steps.delimitation import (TREECLUSTER_LADDER, find_memberships, parse_mptp, run_fastbaps, run_mptp,
                                 run_poppunk, run_treecluster, treecluster_thresholds, write_membership)
+from steps.gmyc import run_gmyc
+from steps.med import run_med
 from steps.niche_metadata import load_membership, run_niche_analysis
 from steps.parsing import FULL_CORE_XML
 
@@ -118,6 +120,37 @@ class StaleOutputTest(unittest.TestCase):
             write_membership(Path(d) / "treecluster_t0.5_membership.csv", "treecluster_t0.5", {"GCA_1.1": "1"})
             delimitation.clear_treecluster(d)
             self.assertEqual(list(Path(d).glob("treecluster_*")), [])
+
+    def test_a_failed_gmyc_rerun_leaves_no_earlier_outputs(self):
+        def no_r():
+            raise RuntimeError("Rscript not found on PATH")
+
+        with tempfile.TemporaryDirectory() as d:
+            failing_r = Path(d) / "Rscript"  # stands in for an R whose gmyc.R stops on an error
+            failing_r.write_text("#!/bin/sh\necho 'Error in gmyc(tr): singular' >&2\nexit 1\n")
+            failing_r.chmod(0o755)
+            for failure, check_r in (("no R", no_r), ("gmyc.R fails", lambda: str(failing_r))):
+                old = [write_membership(Path(d) / "gmyc_membership.csv", "gmyc", {"GCA_1.1": "1"}),
+                       Path(d) / "gmyc_clusters.csv", Path(d) / "gmyc_summary.csv"]
+                old[1].write_text("genome,cluster\nGCA_1.1,1\n")
+                old[2].write_text("entities\n1\n")
+                with self.subTest(failure), mock.patch.object(gmyc, "check_r", check_r):
+                    with self.assertRaises(RuntimeError):
+                        run_gmyc(Path(d) / "tree.nwk", d)
+                    self.assertEqual([p.name for p in old if p.exists()], [])
+                    self.assertEqual(find_memberships(d, d, {"gmyc"}), {})
+
+    def test_a_failed_med_rerun_leaves_no_earlier_outputs(self):
+        with tempfile.TemporaryDirectory() as d:
+            med = Path(d) / "med_output_x"
+            med.mkdir()
+            old = [write_membership(med / "ecotype_membership.csv", "med", {"GCA_1.1": "1"}), med / "med_summary.txt"]
+            old[1].write_text("med_nodes\t1\n")
+            aln = Path(d) / "aln.fasta"  # three ingroup genomes: fewer than MED's minimum node size
+            aln.write_text(">outgroup\nTTTT\n>GCA_1.1\nACGT\n>GCA_2.1\nACGA\n>GCA_3.1\nACCA\n")
+            with self.assertRaisesRegex(ValueError, "fewer than M"):
+                run_med(aln, med, outgroup="outgroup")
+            self.assertEqual([p.name for p in old if p.exists()], [])
 
 
 class NicheTest(unittest.TestCase):
