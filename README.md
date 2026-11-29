@@ -114,7 +114,7 @@ Bakta needs a reference database to name genes. This is the largest download.
 bakta_db download --output ~/bakta_db --type light  # smaller, good for a first test
 ```
 
-When it finishes, the database is in `~/bakta_db/db` (or `~/bakta_db/db-light`). **Remember this path.** You give the `db` or `db-light` folder to the pipeline, not `bakta_db` itself.
+When it finishes, the database is in `~/bakta_db/db-light` (the full database, downloaded without `--type light`, goes to `~/bakta_db/db`). **Remember this path.** You give the `db-light` or `db` folder to the pipeline, not `bakta_db` itself.
 
 ### 4. Activate the environment (every new terminal)
 
@@ -137,7 +137,7 @@ python ui/ui.py
 
 1. Set **Start mode** to **Species name**.
 2. Species: `Treponema pallidum`. Outgroup: `Treponema paraluiscuniculi`.
-3. **Bakta database folder**: click Browse and choose `~/bakta_db/db` (or `db-light`).
+3. **Bakta database folder**: click Browse and choose `~/bakta_db/db-light` (or `db`, if you downloaded the full database).
 4. **Sample size**: `10`.
 5. Click **Run pipeline**. The log scrolls as each step runs. **Stop** ends the run and keeps what was written.
 
@@ -148,7 +148,7 @@ python pipeline.py \
   --species "Treponema pallidum" \
   --outgroup "Treponema paraluiscuniculi" \
   --sample-size 10 \
-  --db ~/bakta_db/db \
+  --db ~/bakta_db/db-light \
   --threads 8
 ```
 
@@ -185,7 +185,7 @@ Open the CSVs in Excel, Numbers or LibreOffice. The full list of files is under 
 
 ### If something goes wrong
 
-Read the last red or error line of the log, then look it up in [Troubleshooting](#troubleshooting). The most common causes are: environment not activated (step 4), `--db` pointing at `bakta_db` instead of `bakta_db/db`, and a species with too few genomes.
+Read the last red or error line of the log, then look it up in [Troubleshooting](#troubleshooting). The most common causes are: environment not activated (step 4), `--db` pointing at `bakta_db` instead of `bakta_db/db-light` (or `bakta_db/db`), and a species with too few genomes.
 
 ---
 
@@ -215,6 +215,12 @@ CONDA_SUBDIR=osx-64 conda env create -f environment.yml
 ```
 
 Creates the `ecotype` conda environment from conda-forge + bioconda only. `CONDA_SUBDIR=osx-64` is for Apple Silicon (see [step 2](#2-install-everything-one-time)); skip it on Linux.
+
+On Linux, also build EcoSim's helper programs once. The ones in `tools/bin/` are macOS builds, and step 8 cannot run without Linux ones:
+
+```bash
+bash tools/build_ecosim_linux.sh   # needs git, make, gcc and gfortran; writes tools/linux/bin/, which the pipeline then uses
+```
 
 Only for `--mask-recombination`, also create the `gubbins` environment (about 450 MB; it has native Apple Silicon builds, so no `CONDA_SUBDIR`):
 
@@ -305,7 +311,7 @@ No configuration is needed if you use the bundled EcoSim. To use your own copy, 
 
 ### Graphical interface
 
-The window collects the same options as `pipeline.py` and runs it for you. You do not need to assemble a command.
+The window collects the common `pipeline.py` options and runs it for you, so you do not need to assemble a command. Some options exist only on the command line: `--oversample`, `--no-dedup`, `--mask-recombination`, `--gene-counts`, `--per-replicate-trees`, `--shared-tree`, `--gmyc`, `--med`, `--adaptml`, `--gene-content` and `--no-auto-outgroup`.
 
 ```bash
 python ui/ui.py
@@ -321,13 +327,13 @@ Run it with the `ecotype` environment active (`conda activate ecotype`).
 | **Batch CSV** | A CSV file (column 1 = species, column 4 = optional outgroup) | One row after another, same as `--csv-file`. **Fill blank outgroups** runs `fill_outgroups.py` first and switches the CSV field to the filled file for review |
 | **Local genome folder** | Species (names the results folder) and a folder of `.fna` / `.fasta` / `.fa` files | Copies those genomes into `input/` and starts at step 2 (Bakta). Sample size and seed are hidden. Start step cannot be 1 |
 
-**Options** (Browse buttons pick files and folders). Working directory, Bakta database, Start step, Stop step and Core-alignment FASTA are always on the screen; the rest, plus the **Analysis**, **Extra analyses** and **Outputs to keep** boxes, are in the window that **Advanced settings…** opens:
+**Options** (Browse buttons pick files and folders). Working directory, Bakta database, Start step, Stop step and Core-alignment FASTA are always on the screen; the rest, plus the **Analysis**, **Extra analyses**, **Other delimitation methods** and **Outputs to keep** boxes, are in the window that **Advanced settings…** opens:
 
 | Window field | Same as |
 |---|---|
 | Working directory | `--workdir` (default: the folder you launched from, resolved to an absolute path). A run that includes step 3 needs a path without spaces |
 | Bakta database folder | `--db` (required for steps 1–2; point at the `db` or `db-light` subfolder) |
-| Threads | `--threads` (default 12) |
+| CPU load | `--threads`, set as a share of this computer's cores: Light (a quarter), Balanced (half, the default), Heavy (all but two) or Maximum (all) |
 | Bakta parallel jobs | `--bakta-jobs` (leave blank to use `threads // 4`) |
 | Start at step | `--start-step` (1–10, listed by name, e.g. "5 · Build tree") |
 | Stop after step | `--stop-step` (1–10; default 10 runs everything. "6 · Reroot tree" stops at the tree) |
@@ -336,6 +342,7 @@ Run it with the `ecotype` environment active (`conda activate ecotype`).
 | Setup only | `--setup-only` (create folders and stop) |
 | **Analysis** box | Clone threshold (`--clone-threshold`), Full core genome comparison (`--no-full-core` when unchecked), every gene at the 1-gene level (`--each-gene`), replicates per gene count (`--replicates`) |
 | **Extra analyses** box | ANI within vs. between ecotypes (`--ani`), source papers with Claude summaries (`--papers`), ecotype x host/niche (`--niche`). These run after step 10, so they need Stop step 10; ANI also needs start step 1 or 2 (or an existing `fastani.tsv`) |
+| **Other delimitation methods** box | TreeCluster with its default thresholds (`--treecluster`), mPTP (`--mptp`), fastbaps (`--fastbaps`), PopPUNK (`--poppunk`) and PopCOGenT (`--popcogent`). Each needs its tool installed (see [All options](#all-options)). The first three need a run that includes step 6, the last two a start at step 1 or 2 |
 | **Outputs to keep** box | One checkbox per `--keep` item (see [Outputs](#outputs)). Unchecking a default adds `--discard`, checking an extra one adds `--keep` |
 
 **Run:** **Run pipeline** starts one job at a time. The status line next to the buttons shows the current step and elapsed time, and the progress bar below counts genomes during Bakta and replicates during EcoSim (it pulses during steps that don't report a count). The working directory and Bakta database folder are remembered between launches (in `~/.ecotype_ui.json`). The log is the same output as the terminal, including the quoted command so you can replay it, with step headers in bold and errors and warnings in color. **Open results folder** opens the results once a run finishes, and **Open interactive tree** opens the ecotype tree in your browser (with a CSV batch, you pick which species). **Stop** ends the job and leaves partial output on disk so you can raise **Start step** and continue; a run that ends at **Stop after step** keeps what the next step needs, so it can be resumed the same way. Closing the window while a run is going asks before it stops the job.
@@ -379,6 +386,8 @@ This writes `species_outgroups.csv`. Rows that already have an outgroup are left
 ### On Modal (cloud Linux)
 
 `modal_app.py` runs the same `pipeline.py` in a Linux container on [Modal](https://modal.com). The image holds the same `ecotype` conda env (from `environment.yml`), the `gubbins` env for `--mask-recombination` (from `environment-gubbins.yml`) and Linux builds of the EcoSim helpers (built by `tools/build_ecosim_linux.sh`). The Bakta database and all results live in Modal Volumes (`bakta-db`, `ecotype-results`), so they survive between runs and `--start-step` resumes work.
+
+Run these commands with the `ecotype` environment active (`conda activate ecotype`), and install `modal` into it: the batch command reads the CSV with `pipeline.py`, which needs that environment's packages on your computer as well.
 
 ```bash
 pip install modal && modal setup   # one-time: installs the client, logs in
@@ -440,7 +449,7 @@ Outgroup / rooting
 Execution
   -w, --workdir PATH       Where per-species folders are created (default: .). No space anywhere in its full path
                            if the run includes step 3: Panaroo fails there, so such a run is refused at the start
-  -t, --threads INT        Total threads for Bakta, Panaroo, tree building and EcoSim (default: 12)
+  -t, --threads INT        Total threads for Bakta, Panaroo, tree building and EcoSim (default: 8)
   --start-step {1..10}     Step to start from (default: 1)
   --no-dedup               Keep every genome (skip clone collapsing in step 4)
   --clone-threshold FLOAT  Max per-site divergence for two genomes to count as clones (default: 1e-5; 0 = identical only)
@@ -515,7 +524,7 @@ To start a run from an NCBI link (taxonomy or genome page, taxid, or accession) 
 | # | Step | What happens |
 |---|---|---|
 | 1 | **Download** | Lists every *chromosome* or *complete* GenBank (`GCA_`) assembly for the species and draws a random sample of `--sample-size` plus `--oversample` percent (230 by default) with a fixed seed, so the same seed always gives the same genomes. Then downloads the `.fna` files. |
-| – | **Outgroup** | Uses `--outgroup` if given. Otherwise picks a RefSeq reference genome from another species in the same genus, falling back to any complete genome in the genus. The outgroup is annotated alongside the other genomes and appears in the alignment as `outgroup`. |
+| – | **Outgroup** | Uses `--outgroup` if given. Otherwise it is measured, by the rule `fill_outgroups.py` uses: the type strain of every other species in the genus is compared by FastANI to a sample of the downloaded genomes, and the closest one whose ANI to every ingroup genome is below the lowest ingroup-to-ingroup ANI is chosen. If none qualifies the run stops: pass `--outgroup`, or `--no-auto-outgroup` to run without one. The outgroup is annotated alongside the other genomes and appears in the alignment as `outgroup`. |
 | 2 | **Bakta** | Annotates every genome, several at a time. A run that starts at step 1 annotates at most the number it downloads plus the outgroup (231 by default); a run that starts at step 2 or 3, such as a local genome folder or a resume, uses every genome present. Non-coding RNA searches and plots are skipped because Panaroo only uses coding genes. Genomes Bakta fails on are named in a warning and left out; if it fails on the outgroup, or on more than 10% of the genomes, the run stops here with the genomes and finished annotations kept, so rerunning the same command annotates only what is still missing. |
 | 3 | **Panaroo** | Builds the pan-genome in `strict` clean mode and a core-gene alignment with MAFFT (`core_gene_alignment.aln`). Panaroo's core includes the outgroup, so `pangenome/core_gene_counts.csv` also reports the ingroup-only core (genes in ≥95% of ingroup genomes) and how many of those the outgroup shares. |
 | 4 | **Sort** | Checks that all sequences are the same length, moves the outgroup to the top of the alignment and puts the other genomes in name order. Panaroo writes them in a different order on each run, and the next steps depend on that order. |
@@ -642,12 +651,13 @@ python steps/reroot_tree.py sorted.fasta unrooted.nwk rooted.nwk [outgroup_id]
 # Mask recombination found by Gubbins, in place (same as `pipeline.py --mask-recombination`)
 python steps/recombination.py sorted.fasta core_alignment_header.embl gene_presence_absence.csv out_dir [outgroup_id]
 
-# Rarefaction sub-alignments
-python steps/rarefaction.py sorted.fasta [output_folder]
+# Rarefaction sub-alignments (Panaroo's core_alignment_header.embl is looked for next to the alignment)
+python steps/rarefaction.py sorted.fasta [--output-folder DIR] [--gene-header core_alignment_header.embl]
 
-# EcoSim on a folder of FASTAs
+# EcoSim on a folder of FASTAs. --ecosim-dir is the folder whose bin/ holds EcoSim's helpers (tools on a Mac,
+# tools/linux on Linux); without it EcoSim finds no helpers and writes no results
 python steps/run_ecosim.py rarefaction_fastas/ --full-tree-path rooted.nwk \
-  --output-dir ecosim_results [--memory-gb 24]
+  --output-dir ecosim_results --ecosim-dir tools [--memory-gb 24]
 
 # Summaries
 python steps/parsing.py                        # counts ecotypes in ./ecosim_results
@@ -701,7 +711,7 @@ steps/             One module per pipeline step, each also runnable on its own
   post_processing.py        Optional: XML → Excel membership tables
 
 ui/                Desktop window
-  ui.py                     Same options as pipeline.py, live log, Start/Stop
+  ui.py                     The common pipeline.py options, live log, Start/Stop
   test_ui.py                Unit tests for the window's validation and commands
 
 tools/             Bundled EcoSim
