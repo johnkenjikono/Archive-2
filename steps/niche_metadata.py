@@ -41,6 +41,9 @@ LLM_FIELDS = ("host", "host_disease", "isolation_source", "sample_type", "source
 CHUNK = 200  # distinct field combinations per Claude request
 PERMUTATIONS = 2000
 UNKNOWN = "unknown"
+# The association tests and the counts behind them, which describe one run's ecotypes (and other methods' clusters).
+NICHE_TABLES = ("ecotype_niche_association.csv", "ecotype_x_host.csv", "ecotype_x_niche.csv",
+                "ecotype_x_country.csv", "method_niche_association.csv", "method_niche_crosstab.csv")
 
 
 def load_membership(membership_csv):
@@ -186,6 +189,10 @@ def run_niche_analysis(ecosim_out_dir, species, labeler=label_with_claude, fetch
     if not membership_csv.exists():
         print(f"No {membership_csv.name} in {out}; skipping niche analysis.")
         return None
+    # An earlier run's files describe other ecotypes: a failure below must not leave them, and the
+    # method tables are only rewritten when other methods are given.
+    for name in (*NICHE_TABLES, "genome_metadata.csv"):
+        (out / name).unlink(missing_ok=True)
     xml_used, ecotype_of = load_membership(membership_csv)
     ecotype_of = _genomes(ecotype_of)
     others = {method: _genomes(load_membership(path)[1]) for method, path in (memberships or {}).items()}

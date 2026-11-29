@@ -119,6 +119,18 @@ class RarefactionTreeModeTest(unittest.TestCase):
         self.run_steps(shared_tree=True)
         self.assertFalse(self.draw_trees.exists())
 
+    def test_step_8_removes_niche_tables_of_an_earlier_run(self):
+        # Only --niche rewrites them, so a rerun without it would leave tests of ecotypes that no longer exist.
+        tables = ("ecotype_niche_association.csv", "ecotype_x_host.csv", "ecotype_x_niche.csv",
+                  "ecotype_x_country.csv", "method_niche_association.csv", "method_niche_crosstab.csv")
+        self.out.mkdir()
+        for name in (*tables, "genome_metadata.csv"):
+            (self.out / name).write_text("old")
+        self.run_steps()
+        self.assertEqual([name for name in tables if (self.out / name).exists()], [])
+        # The labels are per genome, whatever its ecotype, and the interactive tree shows them.
+        self.assertTrue((self.out / "genome_metadata.csv").exists())
+
     def test_shared_tree_resume_at_step_8_reruns_results_made_on_per_draw_trees(self):
         self.run_steps(shared_tree=False)
         self.out.mkdir(exist_ok=True)
