@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 from pipeline import run_tree_pipeline
-from steps.parsing import FULL_CORE_XML, compare_to_full_core, parse_ecosim_xml
+from steps.parsing import FULL_CORE_XML, compare_to_full_core, parse_ecosim_xml, write_tree_support
 
 TWO_ECOTYPES = (("a", "b", "c"), ("d", "e", "f"))
 ONE_ECOTYPE = (("a", "b", "c", "d", "e", "f"),)
@@ -210,6 +210,37 @@ class MissingFullCoreResultTest(unittest.TestCase):
         step_9(self.base)
         self.assertEqual(self.tree_support.read_text().splitlines(),
                          [self.SUPPORT_HEADER.strip(), "1,3,True,0.950", "2,3,True,0.900"])
+
+
+# Unrooted, as step 5 saves it: the outgroup hangs off a three-way root and only internal branches
+# carry a support value, so the branch between the outgroup and the whole ingroup has none.
+SUPPORT_TREE = ("(outgroup:0.05,(a:0.001,b:0.001)0.990:0.002,"
+                "((c:0.001,d:0.001)0.120:0.002,(e:0.001,f:0.001)0.870:0.002)0.650:0.001);")
+
+
+def tree_support(ecotypes):
+    """ecotype_tree_support.csv for {number: members}, as {number: (size, is_clade, sh_support)}."""
+    xml = "".join(f'<ecotype number="{n}">' + "".join(f'<member name="{m}"/>' for m in members) + "</ecotype>"
+                  for n, members in ecotypes.items())
+    with tempfile.TemporaryDirectory() as d:
+        folder = Path(d)
+        (folder / "results.xml").write_text(
+            '<root><phylogeny><outgroup value="outgroup"/></phylogeny>'
+            f"<demarcation><ecotypes>{xml}</ecotypes></demarcation></root>")
+        (folder / "support.nwk").write_text(SUPPORT_TREE)
+        with open(write_tree_support(folder / "results.xml", folder / "support.nwk", folder / "out.csv"),
+                  newline="") as f:
+            return {int(r["ecotype"]): (int(r["size"]), r["is_clade"], r["sh_support"]) for r in csv.DictReader(f)}
+
+
+class TreeSupportTest(unittest.TestCase):
+    def test_whole_ingroup_in_one_ecotype_is_a_clade_without_a_support_value(self):
+        self.assertEqual(tree_support({1: "abcdef"}), {1: (6, "True", "")})
+
+    def test_clades_split_ecotypes_and_single_members_are_told_apart(self):
+        self.assertEqual(tree_support({1: "ab", 2: "ce", 3: "d", 4: "f"}),
+                         {1: (2, "True", "0.990"), 2: (2, "False", ""), 3: (1, "", ""), 4: (1, "", "")})
+        self.assertEqual(tree_support({1: "ab", 2: "cdef"}), {1: (2, "True", "0.990"), 2: (4, "True", "0.650")})
 
 
 if __name__ == "__main__":

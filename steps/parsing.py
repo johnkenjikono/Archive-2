@@ -262,6 +262,8 @@ def write_tree_support(xml_path, support_tree_path, csv_path):
     Read off the unrooted tree by bipartition (members vs. every other leaf), so the
     rooting cannot move a value onto the wrong branch. An ecotype without such a
     branch is not a clade (support blank); single-member ecotypes have no internal branch.
+    An ecotype holding the whole ingroup is a clade, but its branch is the outgroup's own,
+    which carries no support value (support blank).
     Returns csv_path, or None if the XML or the tree is unreadable.
     """
     from Bio import Phylo
@@ -271,11 +273,13 @@ def write_tree_support(xml_path, support_tree_path, csv_path):
         return None
     tree = Phylo.read(support_tree_path, "newick")
     leaves = frozenset(t.name for t in tree.get_terminals())
-    support = {}
+    support, splits = {}, set()
     for clade in tree.find_clades():
-        if clade is not tree.root and clade.confidence is not None:
+        if clade is not tree.root:
             side = frozenset(t.name for t in clade.get_terminals())
-            support[side] = support[leaves - side] = clade.confidence
+            splits.update((side, leaves - side))
+            if clade.confidence is not None:
+                support[side] = support[leaves - side] = clade.confidence
 
     with open(csv_path, "w", newline="") as f:
         writer = csv.writer(f)
@@ -284,7 +288,7 @@ def write_tree_support(xml_path, support_tree_path, csv_path):
             members = frozenset(eco["members"])
             value = support.get(members) if len(members) > 1 else None
             writer.writerow([eco["number"], len(members),
-                             "" if len(members) == 1 else value is not None,
+                             "" if len(members) == 1 else members in splits,
                              "" if value is None else f"{value:.3f}"])
     return csv_path
 
