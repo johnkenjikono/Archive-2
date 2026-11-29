@@ -124,6 +124,25 @@ class FastbapsIngroupTest(unittest.TestCase):
             run_fastbaps(aln, d)  # without an outgroup (a type strain root) every record stays
             self.assertIn(">outgroup", seen["fasta"])
 
+    def test_the_ingroup_copy_of_the_alignment_is_not_left_in_the_results(self):
+        """R reads a copy of the alignment without the outgroup. It stayed in delimitation/fastbaps/, nearly
+        the size of the alignment, which a run deletes at its end unless asked to keep it."""
+        def fake_run(cmd, **kwargs):
+            Path(cmd[4]).write_text("genome,cluster\nGCA_1.1,1\nGCA_2.1,2\n")
+
+        def broken(cmd, **kwargs):
+            raise RuntimeError("Rscript failed")
+
+        with tempfile.TemporaryDirectory() as d:
+            aln = Path(d) / "aln.fasta"
+            aln.write_text(">GCA_1.1\nACGT\n>outgroup\nTTTT\n>GCA_2.1\nACGA\n")
+            with mock.patch.object(delimitation, "_run", fake_run):
+                run_fastbaps(aln, d, outgroup="outgroup")
+            self.assertEqual(sorted(p.name for p in (Path(d) / "fastbaps").iterdir()), ["fastbaps_clusters.csv"])
+            with mock.patch.object(delimitation, "_run", broken), self.assertRaises(RuntimeError):
+                run_fastbaps(aln, d, outgroup="outgroup")
+            self.assertEqual(list((Path(d) / "fastbaps").glob("*.fasta")), [])  # nor by a run that failed
+
 
 class StaleOutputTest(unittest.TestCase):
     def test_a_failed_rerun_leaves_no_earlier_membership(self):

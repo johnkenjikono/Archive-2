@@ -1037,11 +1037,42 @@ def _pipeline_commit():
     except (OSError, subprocess.SubprocessError):
         return None
 
-def collect_provenance(db_path):
+# Prints R's version, then each package named after the script with its own:
+# "R version 4.5.3 (2026-03-11); fastbaps 1.0.8". A package that is not installed makes it fail.
+R_VERSIONS = ('p <- commandArgs(TRUE); '
+              'cat(R.version.string, paste(p, sapply(p, function(x) as.character(packageVersion(x)))), sep = "; ")')
+
+def _delimitation_versions(args):
+    """Versions of the other delimitation tools, for the methods this run asked for.
+
+    Each is probed bare on PATH, which is how steps/delimitation.py and steps/gmyc.py run it. A
+    method the run did not ask for is not probed and gets no entry: a default run starts none of
+    these tools, and several are slow to answer. PopCOGenT is run from a checkout (POPCOGENT_DIR),
+    so that checkout's commit is recorded.
+    """
+    versions = {}
+    if getattr(args, "treecluster", None) is not None:
+        versions["treecluster"] = _probe_version(["TreeCluster.py", "--version"])
+    if getattr(args, "mptp", False):
+        versions["mptp"] = _probe_version(["mptp", "--version"])
+    if getattr(args, "fastbaps", False):
+        versions["fastbaps"] = _probe_version(["Rscript", "-e", R_VERSIONS, "fastbaps"])
+    if getattr(args, "poppunk", False):
+        versions["poppunk"] = _probe_version(["poppunk", "--version"])
+    if getattr(args, "popcogent", False):
+        # Only with the folder set: `git -C ""` would answer with the current directory's commit.
+        checkout = os.environ.get("POPCOGENT_DIR")
+        versions["popcogent"] = _probe_version(["git", "-C", checkout, "rev-parse", "HEAD"]) if checkout else None
+    if getattr(args, "gmyc", False):
+        versions["gmyc"] = _probe_version(["Rscript", "-e", R_VERSIONS, "ape", "splits"])
+    return versions
+
+def collect_provenance(db_path, args=None):
     """Versions of everything that shapes the numbers in this results folder.
 
     Takes a few seconds of subprocess calls, once per run. None for any entry means the probe
-    failed, not that the tool was unused -- an honest gap rather than a guess.
+    failed, not that the tool was unused -- an honest gap rather than a guess. The exception is
+    the other delimitation tools, listed only for the methods args asks for (_delimitation_versions).
     """
     return {
         "pipeline": _pipeline_commit(),
@@ -1054,6 +1085,7 @@ def collect_provenance(db_path):
         "datasets": _probe_version(["datasets", "--version"]),
         "gubbins": _probe_version(["run_gubbins.py", "--version"], conda_env=GUBBINS_ENV),
         "ecosim_jar": _ecosim_jar_info(),
+        **_delimitation_versions(args),
     }
 
 def write_run_parameters(base_dir, species_name, outgroup_name, args, started=None):
@@ -1077,7 +1109,7 @@ def write_run_parameters(base_dir, species_name, outgroup_name, args, started=No
                     "gmyc", "med", "gene_content", "adaptml", "treecluster", "mptp", "fastbaps", "poppunk", "popcogent")},
         # The settings above do not pin the software, and the tools and the Bakta database are
         # both unpinned, so without these a result cannot be reproduced or even diagnosed later.
-        "software": collect_provenance(getattr(args, "db", None)),
+        "software": collect_provenance(getattr(args, "db", None), args),
         "bakta_db": _bakta_db_version(getattr(args, "db", None)),
     }
     path = Path(base_dir) / "run_parameters.json"
