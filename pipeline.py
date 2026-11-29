@@ -721,6 +721,9 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
         for name in NICHE_TABLES:
             with contextlib.suppress(FileNotFoundError):
                 os.remove(os.path.join(ecosim_out_dir, name))
+        # Figures are named after the XML they draw, so step 10 only overwrites those this run draws again.
+        # Cleared here, not at step 10: a re-plot after --discard ecosim_xml has nothing to redraw them from.
+        _cleanup(plots_out_dir, "plots from an earlier run")
         if not (ECOSIM_JAR and os.path.exists(ECOSIM_JAR)):
             print("EcoSim jar not found. Set ECOSIM_JAR: export ECOSIM_JAR=~/ecosim/ecosim.jar")
             sys.exit(1)  # keep rarefaction FASTAs + tree so the run can resume with --start-step 8

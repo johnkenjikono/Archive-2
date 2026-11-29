@@ -195,6 +195,24 @@ class RarefactionTreeModeTest(unittest.TestCase):
         self.run_steps(start_step=8, med=True)
         self.assertFalse(membership.exists())  # the niche tests would read it as this run's
 
+    def test_step_8_removes_plots_from_an_earlier_run(self):
+        # Figures are named after the XML they draw; without the full core genome this run draws none of these.
+        plots = self.out / "ecotype_plots"
+        plots.mkdir(parents=True)
+        old = [plots / "full_core_genome_results.png", plots / "full_core_genome_results_interactive.html"]
+        for figure in old:
+            figure.write_text("old")
+        self.run_steps(full_core=False)
+        self.assertEqual([figure.name for figure in old if figure.exists()], [])
+
+    def test_a_replot_keeps_the_plots_it_cannot_redraw(self):
+        # After --discard ecosim_xml there is no XML to draw from, so step 10 must not clear the folder.
+        figure = self.out / "ecotype_plots" / "full_core_genome_results.png"
+        figure.parent.mkdir(parents=True)
+        figure.write_text("old")
+        run_tree_pipeline(str(self.alignment), 10, "outgroup", str(self.base), threads=1)
+        self.assertTrue(figure.exists())
+
     def test_shared_tree_resume_at_step_8_reruns_results_made_on_per_draw_trees(self):
         self.run_steps(shared_tree=False)
         self.out.mkdir(exist_ok=True)
