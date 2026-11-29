@@ -135,6 +135,19 @@ class InteractiveTreeDataTest(unittest.TestCase):
         self.assertEqual((clone["host"], clone["niche"], clone["country"], clone["year"]),
                          ("cow", "soil", "Peru", "2001"))
 
+    def test_text_in_the_data_cannot_end_or_hide_the_script_block(self):
+        # In a script block, "<!--" and then "<script" make a browser ignore the closing tag, which leaves
+        # a page without a tree; "</script>" would close it early. So no "<" goes into the page as it is.
+        write_run(self.folder)
+        (self.folder / "genome_sources.csv").write_text(
+            "accession,ecotype,bioproject,bioproject_title,submitter,pmids\n"
+            "a,1,PRJNA1,<!--,Lab,\nb,1,PRJNA1,uses <script> tags,</script>,\n")
+        page = write_interactive_tree(self.folder).read_text()
+        self.assertNotIn("<", re.search(r"const DATA = (.*);\n", page).group(1))
+        first, second = (tip["genomes"][0] for tip in tree_data(self.folder)["tips"][:2])
+        self.assertEqual(first["bioproject_title"], "<!--")
+        self.assertEqual((second["bioproject_title"], second["submitter"]), ("uses <script> tags", "</script>"))
+
     def test_title_names_species_genomes_and_ecotypes(self):
         write_run(self.folder)
         title = tree_data(self.folder)["title"]
