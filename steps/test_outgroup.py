@@ -1,4 +1,7 @@
 """Run from the repo root: python -m unittest steps.test_outgroup"""
+import contextlib
+import io
+import json
 import os
 import random
 import runpy
@@ -6,20 +9,58 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
 
 from Bio import Phylo
 
 from steps import download_outgroup
-from steps.download_outgroup import select_outgroup
+from steps.download_outgroup import download_ncbi_fasta, find_typestrain, select_outgroup
 from steps.move_largest_numeric import move_largest_numeric_to_top
 from steps.reroot_tree import _resolve_outgroup_name
 
 INGROUP = [Path(f"/x/g{i}.fna") for i in (1, 2, 3)]
 WITHIN = {("g1", "g2"): 99.5, ("g1", "g3"): 99.0, ("g2", "g3"): 99.2}  # ingroup minimum 99.0
 CANDIDATES = {"GCF_A": "Genus closest", "GCF_B": "Genus farther"}
+
+
+def record(accession, category=""):
+    """One line of `datasets summary genome taxon ... --as-json-lines`."""
+    return {"accession": accession, "organism": {"organism_name": "Genus species"},
+            "assembly_info": {"refseq_category": category}}
+
+
+def ncbi_fails(message="Error: [gateway] 429 Too Many Requests"):
+    """The datasets CLI exiting 1 with `message` on stderr."""
+    return subprocess.CalledProcessError(1, ["datasets"], output="", stderr=message)
+
+
+def ncbi_answers(*records):
+    return subprocess.CompletedProcess(["datasets"], 0, "".join(json.dumps(r) + "\n" for r in records), "")
+
+
+class FakeNcbi:
+    """Stands in for the datasets CLI behind subprocess.run: `summary` lists the records in the order
+    given (only reference genomes with --reference) and `download` zips the accessions asked for."""
+
+    def __init__(self, records):
+        self.records = records
+        self.downloaded = []
+
+    def __call__(self, cmd, **kwargs):
+        if cmd[1] == "summary":
+            listed = [r for r in self.records
+                      if "--reference" not in cmd or r["assembly_info"]["refseq_category"] == "reference genome"]
+            return ncbi_answers(*listed)
+        accessions = Path(cmd[cmd.index("--inputfile") + 1]).read_text().split()
+        self.downloaded += accessions
+        with zipfile.ZipFile(cmd[cmd.index("--filename") + 1], "w") as archive:
+            for accession in accessions:
+                archive.writestr(f"ncbi_dataset/data/{accession}/{accession}_genomic.fna", f">{accession}\nACGT\n")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
 
 
 def run(ani, sample_size=20):
@@ -296,6 +337,70 @@ class SelectOutgroupTest(unittest.TestCase):
         ani = both(98.5, 90.0)
         ani[("GCF_A", left_out)] = 99.9  # only the full check sees this
         self.assertEqual(run(ani, sample_size=2)[0], "GCF_B")
+
+
+class LookupFailureTest(unittest.TestCase):
+    """A datasets lookup that fails is not an answer of "nothing found": it is tried again, then reported."""
+
+    def setUp(self):
+        patcher = mock.patch.object(time, "sleep")  # the waits between attempts
+        self.sleep = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def datasets(self, outcomes):
+        return mock.patch.object(download_outgroup.subprocess, "run", side_effect=outcomes)
+
+    def test_a_lookup_that_keeps_failing_raises_with_the_reason(self):
+        with self.datasets(ncbi_fails()) as cli:
+            with self.assertRaisesRegex(RuntimeError, "429 Too Many Requests"):
+                find_typestrain("Genus species")
+        self.assertGreater(cli.call_count, 1)
+
+    def test_retry_delay_sets_the_wait_between_attempts(self):
+        # The delay is a module setting, so a test (or a caller in a hurry) can shorten it.
+        with self.datasets(ncbi_fails()) as cli, mock.patch.object(download_outgroup, "RETRY_DELAY", 0.5):
+            with self.assertRaises(RuntimeError):
+                find_typestrain("Genus species")
+        waits = [call.args[0] for call in self.sleep.call_args_list]
+        self.assertEqual(waits, [0.5 * 2 ** n for n in range(cli.call_count - 1)])  # doubling each time
+
+    def test_a_lookup_that_fails_once_is_tried_again(self):
+        with self.datasets([ncbi_fails(), ncbi_answers(record("GCF_000000001.1", "reference genome"))]):
+            self.assertEqual(find_typestrain("Genus species"), ("GCF_000000001.1", "Genus species"))
+        self.assertEqual(self.sleep.call_count, 1)
+
+    def test_a_name_ncbi_does_not_know_is_still_nothing_found(self):
+        unknown = ncbi_fails("Error: The taxonomy name 'Genus species' is not a recognized NCBI Taxonomy name.")
+        with self.datasets(unknown) as cli, contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(find_typestrain("Genus species"), (None, None))
+        self.assertEqual(cli.call_count, 1)
+
+    def test_failed_candidate_lookup_is_not_reported_as_no_type_strain_on_ncbi(self):
+        with self.datasets(ncbi_fails()), tempfile.TemporaryDirectory() as d:
+            with self.assertRaisesRegex(RuntimeError, "429 Too Many Requests"):
+                select_outgroup("Genus species", INGROUP, d)
+
+
+class SpeciesNameOutgroupTest(unittest.TestCase):
+    """--outgroup "Genus species": which of that species' assemblies becomes outgroup.fna."""
+
+    def chosen(self, records):
+        ncbi = FakeNcbi(records)
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(download_outgroup.subprocess, "run", ncbi), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertTrue(download_ncbi_fasta("Genus species", d))
+        return ncbi.downloaded
+
+    def test_the_reference_genome_whatever_order_ncbi_lists_assemblies_in(self):
+        records = [record("GCA_900000009.1"), record("GCA_000000002.1", "reference genome"),
+                   record("GCF_000000002.1", "reference genome")]
+        self.assertEqual(self.chosen(records), ["GCF_000000002.1"])
+        self.assertEqual(self.chosen(records[::-1]), ["GCF_000000002.1"])
+
+    def test_without_a_reference_genome_the_lowest_accession_refseq_first(self):
+        records = [record("GCA_900000009.1"), record("GCA_000000002.1"), record("GCF_000000005.1")]
+        self.assertEqual(self.chosen(records), ["GCF_000000005.1"])
+        self.assertEqual(self.chosen(records[::-1]), ["GCF_000000005.1"])
 
 
 if __name__ == "__main__":

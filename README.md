@@ -356,7 +356,7 @@ python pipeline.py --species "Bacillus subtilis" --db /path/to/bakta_db/db --thr
 python pipeline.py --csv-file species.csv --db /path/to/bakta_db/db
 ```
 
-The first row is treated as a header. **Column 1** is the species and **column 4** is an optional outgroup (an accession or species name). Other columns are ignored. Leave the outgroup blank to auto-detect one.
+The first row is treated as a header. **Column 1** is the species and **column 4** is an optional outgroup (an accession or species name). Other columns are ignored. Leave the outgroup blank to auto-detect one. A species name, here or with `--outgroup`, stands for that species' RefSeq reference genome, or for its lowest accession if it has none; the log prints the accession chosen.
 
 ```csv
 Species Name,Genomes,Notes,Outgroup

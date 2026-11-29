@@ -23,7 +23,7 @@ from Bio.SeqIO.FastaIO import SimpleFastaParser
 
 # For outgroup download
 from steps.download_outgroup import (download_ncbi_fasta, select_outgroup, find_typestrain,
-                                     OUTGROUP_INFO, outgroup_label)
+                                     OUTGROUP_INFO, outgroup_label, datasets_lookup)
 
 # Imports for the tree and ecosim steps
 from steps.move_largest_numeric import move_largest_numeric_to_top
@@ -200,14 +200,9 @@ def get_random_accessions(species_name, sample_size=200, random_seed=42, info=No
         "--as-json-lines"
     ]
 
-    try:
-        result = subprocess.run(cmd, check=True, capture_output=True, text=True)
-    except subprocess.CalledProcessError:
-        print(f"Failed to fetch assembly list for {species_name}")
-        return []
-
+    # Raises RuntimeError if the lookup itself fails: that is not a species without assemblies.
     accessions = []
-    for line in result.stdout.splitlines():
+    for line in datasets_lookup(cmd, species_name).splitlines():
         line = line.strip()
         if not line:
             continue
@@ -269,7 +264,11 @@ def process_species_genome(species_name, sample_size, output_dir, random_seed=42
     print(f"============================================================\n")
 
     drawn = {}
-    selected_accessions = get_random_accessions(species_name, sample_size, random_seed, drawn)
+    try:
+        selected_accessions = get_random_accessions(species_name, sample_size, random_seed, drawn)
+    except RuntimeError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        sys.exit(1)
     if not selected_accessions:
         print(f"No chromosome/complete assemblies found for {species_name}")
         sys.exit(1)
@@ -1154,8 +1153,12 @@ def run_pipeline_for_species(species_name, outgroup_name, args):
     # --- Outgroup Download (only needed when it will be annotated in Step 2) ---
     if outgroup_name and args.start_step <= 2:
         print(f"\n--- Downloading outgroup genome: {outgroup_name} ---")
-        outgroup_fasta_path = download_ncbi_fasta(outgroup_name, str(input_dir), info_path=base_dir / OUTGROUP_INFO,
-                                                  selection=selection)
+        try:
+            outgroup_fasta_path = download_ncbi_fasta(outgroup_name, str(input_dir), info_path=base_dir / OUTGROUP_INFO,
+                                                      selection=selection)
+        except RuntimeError as e:  # an outgroup given as a species name could not be looked up
+            print(f"Error: {e}", file=sys.stderr)
+            sys.exit(1)
         if not outgroup_fasta_path:
             print(f"Error: Could not download outgroup genome for {outgroup_name}", file=sys.stderr)
             sys.exit(1)
@@ -1264,7 +1267,16 @@ def run_pipeline_for_species(species_name, outgroup_name, args):
             resolved_outgroup_id = "outgroup"
         else:
             print(f"\n--- Auto-detecting typestrain for {species_name} ---")
-            ts_acc, ts_org = find_typestrain(species_name)
+            try:
+                ts_acc, ts_org = find_typestrain(species_name)
+            except RuntimeError as e:
+                if args.start_step <= 4:
+                    # Not "no type strain": step 4 would put another genome first and the tree be rooted on it.
+                    print(f"Error: {e}. Rerun with --start-step 4, or name the root with --outgroup-id.", file=sys.stderr)
+                    sys.exit(1)
+                # Later steps root on the record step 4 already put first, so the run can go on.
+                print(f"Warning: {e}", file=sys.stderr)
+                ts_acc, ts_org = None, None
             # Steps 8-10 run without the alignment; by then the tree is already rooted.
             if ts_acc and core_alignment_path.exists() and not _sampled_genome(core_alignment_path, ts_acc):
                 # Root priority (README): a reference genome that was not sampled gives way to the largest accession.

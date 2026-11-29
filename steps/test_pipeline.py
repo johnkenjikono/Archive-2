@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import zipfile
 from pathlib import Path
@@ -15,6 +16,7 @@ import pipeline
 
 ALPHA = ["GCA_000000001.1", "GCA_000000002.1", "GCA_000000003.1"]
 BETA = ["GCA_900000001.1", "GCA_900000002.1"]
+RATE_LIMITED = "Error: [gateway] 429 Too Many Requests"
 
 
 class FakeTools:
@@ -28,6 +30,8 @@ class FakeTools:
 
     def __init__(self, assemblies=None):
         self.assemblies = assemblies or {}  # {taxon: [accession, ...]}
+        self.lookup_failures = []           # stderr of `datasets summary` calls that exit 1, one per call
+        self.lookups = 0                    # `datasets summary` calls made
         self.corrupt = set()                # accessions whose genome is damaged inside the zip
         self.annotated = []                 # genomes Bakta was run on
         self.panaroo_genomes = None         # genomes Panaroo was given, in order
@@ -59,6 +63,9 @@ class FakeTools:
         return 0, "", ""
 
     def summary(self, cmd):
+        self.lookups += 1
+        if self.lookup_failures:
+            return 1, "", self.lookup_failures.pop(0)
         accessions = self.assemblies.get(cmd[cmd.index("taxon") + 1], [])
         return 0, "".join(json.dumps({"accession": a}) + "\n" for a in accessions), ""
 
@@ -207,6 +214,83 @@ class GenomeCapTest(unittest.TestCase):
         self.seed_input()  # genomes an earlier run left in input/, beside the two this run downloads
         self.pipeline("--sample-size", 2, "--oversample", 0, "--stop-step", 2, "--db", self.work)
         self.assertLessEqual(len(self.tools.annotated), pipeline.MAX_GFF_FILES)
+
+
+class LookupFailureTest(unittest.TestCase):
+    """When NCBI cannot be asked, the run says so instead of acting on "nothing found"."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.work = Path(tmp.name)
+        self.tools = FakeTools({"Fake alpha": ALPHA})
+        for patcher in (mock.patch.object(subprocess, "run", self.tools),
+                        mock.patch.object(pipeline.shutil, "which", return_value="datasets"),
+                        mock.patch.object(time, "sleep")):  # the waits between attempts
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def pipeline(self, *flags):
+        return run_main("--species", "Fake alpha", "--workdir", self.work, *flags)
+
+    def seed_alignment(self):
+        """A core alignment for step 4; returns where step 4 writes it with the root first."""
+        results = self.work / "Fake_alpha" / "output_roary" / "results"
+        results.mkdir(parents=True)
+        (results / "core_gene_alignment.aln").write_text(
+            "".join(f">{name}\n{seq}\n" for name, seq in zip(ALPHA, ("AAAAAAAA", "CCCCCCCC", "GGGGGGGG"))))
+        (results / "core_alignment_header.embl").write_text("")
+        return (self.work / "Fake_alpha" / "pipeline_temp_core_gene_alignment" / "tree_rdy_fastas"
+                / "core_gene_alignment_sorted.fasta")
+
+    def test_step_1_reports_a_failed_lookup_and_not_a_species_without_assemblies(self):
+        self.tools.lookup_failures = [RATE_LIMITED] * 10
+        code, out = self.pipeline("--stop-step", 1)
+        self.assertEqual(code, 1)
+        self.assertIn("429 Too Many Requests", out)
+        self.assertNotIn("No chromosome/complete assemblies found", out)
+
+    def test_step_1_tries_a_failed_lookup_again(self):
+        self.tools.lookup_failures = [RATE_LIMITED]
+        code, out = self.pipeline("--stop-step", 1)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(sorted(path.name for path in (self.work / "Fake_alpha" / "input").iterdir()),
+                         [f"{a}.fna" for a in ALPHA])
+
+    def test_step_1_still_reports_a_name_ncbi_does_not_know_as_no_assemblies(self):
+        self.tools.lookup_failures = ["Error: The taxonomy name 'Fake alpha' is not a recognized NCBI Taxonomy name."]
+        code, out = self.pipeline("--stop-step", 1)
+        self.assertEqual(code, 1)
+        self.assertIn("No chromosome/complete assemblies found for Fake alpha", out)
+        self.assertEqual(self.tools.lookups, 1)
+
+    def test_a_failed_type_strain_lookup_stops_before_step_4_roots_on_another_genome(self):
+        sorted_fasta = self.seed_alignment()
+        self.tools.lookup_failures = [RATE_LIMITED] * 10
+        code, out = self.pipeline("--start-step", 4, "--stop-step", 4, "--no-auto-outgroup")
+        self.assertEqual(code, 1, out)
+        self.assertIn("429 Too Many Requests", out)
+        self.assertFalse(sorted_fasta.exists())
+
+    def test_a_species_without_a_reference_genome_still_roots_on_the_largest_accession(self):
+        sorted_fasta = self.seed_alignment()
+        self.tools.assemblies = {}  # the lookup works and finds nothing
+        code, out = self.pipeline("--start-step", 4, "--stop-step", 4, "--no-auto-outgroup")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(sorted_fasta.read_text().split()[0], f">{ALPHA[-1]}")
+
+    def test_a_failed_type_strain_lookup_does_not_stop_a_resume_after_step_4(self):
+        # From step 5 on the root is the record step 4 already put first, so the run can go on.
+        self.tools.lookup_failures = [RATE_LIMITED] * 10
+        code, out = self.pipeline("--start-step", 9, "--stop-step", 9, "--no-auto-outgroup")
+        self.assertIn("429 Too Many Requests", out)
+        self.assertIn("Starting Tree Pipeline", out)
+
+    def test_a_failed_lookup_of_an_outgroup_species_is_reported(self):
+        self.tools.lookup_failures = [RATE_LIMITED] * 10
+        code, out = self.pipeline("--start-step", 2, "--stop-step", 2, "--outgroup", "Fake beta", "--db", self.work)
+        self.assertEqual(code, 1)
+        self.assertIn("429 Too Many Requests", out)
 
 
 if __name__ == "__main__":
