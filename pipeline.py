@@ -551,13 +551,14 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
     # --- Step 6: Reroot Tree ---
     if start_step <= 6:
         print(f"\n--- 6. Rerooting tree using outgroup ---")
-        reroot_tree_by_first_fasta(
+        rerooted_ok = reroot_tree_by_first_fasta(
             sorted_fasta,
             unrooted_tree,
             rerooted_tree,
             outgroup_name=outgroup_id,
         )
-        if not os.path.exists(rerooted_tree):
+        # Not whether the file exists: a rooted tree kept from an earlier run would pass for this one.
+        if not rerooted_ok:
             print("Rerooting tree failed. Exiting pipeline.")
             sys.exit(1)
     else:
