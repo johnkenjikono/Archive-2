@@ -152,7 +152,7 @@ class FormValues:
     local_folder: str = ""
     workdir: str = "."
     db: str = ""
-    threads: int = 12
+    threads: int = 8
     bakta_jobs: int | None = None
     start_step: int = 1
     stop_step: int = LAST_STEP

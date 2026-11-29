@@ -2,7 +2,9 @@
 What pipeline.main() checks before a run starts. The Anthropic SDK and the programs behind subprocess.run
 are replaced by stand-ins, so nothing here needs a key, the network or any of the pipeline's tools."""
 import contextlib
+import errno
 import io
+import os
 import subprocess
 import sys
 import tempfile
@@ -36,12 +38,32 @@ class Tools:
         self.installed = installed
         self.started = []
 
-    def __call__(self, cmd, *args, **kwargs):
+    def __call__(self, cmd, *args, cwd=None, **kwargs):
         cmd = [str(part) for part in cmd]
         if Path(cmd[1] if cmd[0] == sys.executable else cmd[0]).name not in self.installed:
             raise FileNotFoundError(cmd[0])
+        if cwd is not None and not Path(cwd).is_dir():  # as subprocess itself answers a missing working directory
+            raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(cwd))
         self.started.append(cmd)
         return subprocess.CompletedProcess(cmd, 0, "", "")
+
+
+class Bakta(Tools):
+    """Tools with only bakta installed. Like the real one, it exits when its --db is not a folder."""
+
+    def __init__(self):
+        super().__init__("bakta")
+
+    def __call__(self, cmd, *args, check=False, **kwargs):
+        done = super().__call__(cmd, *args, **kwargs)
+        if "--db" in done.args and not Path(done.args[done.args.index("--db") + 1]).is_dir():
+            done.returncode = 1
+            if check:
+                raise subprocess.CalledProcessError(1, done.args)
+        return done
+
+    def annotated(self):
+        return sorted(cmd[cmd.index("--prefix") + 1] for cmd in self.started if "--prefix" in cmd)
 
 
 def run_main(*argv, anthropic=None, tools=None):
@@ -172,6 +194,80 @@ class WorkdirPathTest(unittest.TestCase):
                              "--outgroup-id", "outgroup", "--start-step", 9, "--stop-step", 9)
         self.assertNotEqual(code, 2, out)
         self.assertTrue((self.tmp / "has space" / "Toy_species").is_dir())
+
+
+class BaktaDatabaseTest(unittest.TestCase):
+    """Bakta exits on every genome when --db is not a folder, and the pipeline then deleted the genomes."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.work = Path(tmp.name)
+        self.genomes = self.work / "Toy_species" / "input"
+        self.genomes.mkdir(parents=True)
+        for name in ("GCA_1.1", "GCA_2.1"):
+            (self.genomes / f"{name}.fna").write_text(f">{name}\nACGT\n")
+
+    def annotate(self, db):
+        """Step 2 alone on the two genomes; returns (exit status, output, the genomes Bakta was run on)."""
+        bakta = Bakta()
+        code, out = run_main("--species", "Toy species", "--workdir", self.work, "--no-auto-outgroup",
+                             "--start-step", 2, "--stop-step", 2, "--db", db, tools=bakta)
+        return code, out, bakta.annotated()
+
+    def test_a_db_path_that_is_not_a_folder_is_refused_before_the_genomes_are_touched(self):
+        # README's first command once named ~/bakta_db/db after a download that creates ~/bakta_db/db-light.
+        code, out, annotated = self.annotate(self.work / "bakta_db" / "db")
+        self.assertEqual(sorted(p.name for p in self.genomes.glob("*.fna")), ["GCA_1.1.fna", "GCA_2.1.fna"], out)
+        self.assertEqual(annotated, [])
+        self.assertEqual(code, 2, out)
+        self.assertIn("--db", out)
+
+    def test_a_db_folder_that_exists_is_used(self):
+        (self.work / "bakta_db" / "db-light").mkdir(parents=True)
+        code, out, annotated = self.annotate(self.work / "bakta_db" / "db-light")
+        self.assertNotEqual(code, 2, out)
+        self.assertEqual(annotated, ["GCA_1.1", "GCA_2.1"])
+
+
+class EcosimHelpersTest(unittest.TestCase):
+    """EcoSim runs in ECOSIM_DIR and looks for its helper programs in the bin/ folder there. On Linux that
+    folder is tools/linux, which only exists once tools/build_ecosim_linux.sh has been run."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.work = Path(tmp.name)
+        species = self.work / "Toy_species"  # as steps 6 and 7 leave it
+        (species / "rarefaction_fastas_core_gene_alignment").mkdir(parents=True)
+        (species / "rarefaction_fastas_core_gene_alignment" / "full_core_genome.fasta").write_text(
+            ">outgroup\nACGT\n>a\nACGA\n")
+        (species / "rerooted_trees").mkdir()
+        (species / "rerooted_trees" / "Toy species.nwk").write_text("(outgroup:1,a:1);\n")
+
+    def step_8(self, ecosim_dir):
+        """Step 8 alone with java stood in for; returns (exit status, output, whether EcoSim was started)."""
+        tools = Tools("java")
+        with mock.patch.object(pipeline, "ECOSIM_DIR", str(ecosim_dir)), \
+                mock.patch("shutil.which", lambda program: f"/stand-in/{program}"):
+            try:
+                code, out = run_main("--species", "Toy species", "--workdir", self.work, "--no-auto-outgroup",
+                                     "--outgroup-id", "outgroup", "--start-step", 8, "--stop-step", 8, tools=tools)
+            except FileNotFoundError as crash:
+                code, out = f"crashed at step 8: {crash}", ""
+        return code, out, any(cmd[0] == "java" for cmd in tools.started)
+
+    def test_a_missing_helper_folder_is_refused_at_the_start_with_the_build_command(self):
+        code, out, started = self.step_8(self.work / "tools" / "linux")
+        self.assertEqual(code, 2, out)
+        self.assertIn("tools/build_ecosim_linux.sh", out)
+        self.assertFalse(started)
+
+    def test_a_folder_with_bin_runs_ecosim(self):
+        (self.work / "ecosim" / "bin").mkdir(parents=True)
+        code, out, started = self.step_8(self.work / "ecosim")
+        self.assertNotEqual(code, 2, out)
+        self.assertTrue(started, out)
 
 
 if __name__ == "__main__":

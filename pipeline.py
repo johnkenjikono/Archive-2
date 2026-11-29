@@ -1644,6 +1644,14 @@ def main():
     if args.mask_recombination and args.start_step <= 4 and not gubbins_command():
         parser.error(f"--mask-recombination needs Gubbins: conda env create -f environment-gubbins.yml "
                      f"(the '{GUBBINS_ENV}' env), or run_gubbins.py on PATH")
+    # Bakta exits on every genome when --db is not a folder, and step 2 then deletes the genomes all the same.
+    if args.db and args.start_step <= 2 <= args.stop_step and not args.setup_only and not Path(args.db).is_dir():
+        parser.error(f"--db '{args.db}' is not a folder. Give the db or db-light folder that `bakta_db download` "
+                     "created, for example ~/bakta_db/db-light")
+    if args.start_step <= 8 <= args.stop_step and not args.setup_only and not (Path(ECOSIM_DIR) / "bin").is_dir():
+        parser.error(f"EcoSim (step 8) needs its helper programs in '{Path(ECOSIM_DIR) / 'bin'}', which does not "
+                     "exist. On Linux build them once with `bash tools/build_ecosim_linux.sh`; otherwise set "
+                     "ECOSIM_DIR to the folder that holds bin/ (see Configuration in the README)")
     # Likewise for the steps that call Claude: they run after step 10, and a missing key would only show there.
     if (args.niche or args.papers) and args.stop_step >= 10 and not args.setup_only:
         problem = _claude_unavailable()
