@@ -263,8 +263,6 @@ def download_accessions_zip(accessions, zip_filename):
             os.remove(accession_file)
 
 def process_species_genome(species_name, sample_size, output_dir, random_seed=42):
-    zip_filename = f"{species_name.replace(' ', '_')}.zip"
-    
     print(f"\n============================================================")
     print(f"--- Downloading genomes for {species_name} ---")
     print(f"============================================================\n")
@@ -275,32 +273,32 @@ def process_species_genome(species_name, sample_size, output_dir, random_seed=42
         print(f"No chromosome/complete assemblies found for {species_name}")
         sys.exit(1)
 
-    if not download_accessions_zip(selected_accessions, zip_filename):
-        print(f"Failed to download selected assemblies for {species_name}")
-        sys.exit(1)
+    os.makedirs(output_dir, exist_ok=True)
+    # Download and unpack in a folder of this run's own beside input/, removed however the step ends.
+    # A fixed ./temp_ext in the current directory let a leftover from a failed run, or a second run
+    # started from the same directory, put another species' genomes into this species' input/.
+    with tempfile.TemporaryDirectory(prefix="download_", dir=os.path.dirname(os.path.abspath(output_dir))) as scratch:
+        zip_filename = os.path.join(scratch, "genomes.zip")
+        if not download_accessions_zip(selected_accessions, zip_filename):
+            print(f"Failed to download selected assemblies for {species_name}")
+            sys.exit(1)
 
-    extract_path = "temp_ext"
-    with zipfile.ZipFile(zip_filename, 'r') as zip_ref:
-        zip_ref.extractall(extract_path)
+        extract_path = os.path.join(scratch, "temp_ext")
+        with zipfile.ZipFile(zip_filename, 'r') as zip_ref:
+            zip_ref.extractall(extract_path)
 
-    data_path = os.path.join(extract_path, "ncbi_dataset", "data")
-    
-    if os.path.exists(data_path):
-        os.makedirs(output_dir, exist_ok=True)
-        for root, dirs, files in os.walk(data_path):
-            for file in files:
-                if file.endswith(".fna"):
-                    old_file_path = os.path.join(root, file)
-                    accession = os.path.basename(root)
-                    new_file_path = os.path.join(output_dir, f"{accession}.fna")
-                    shutil.move(old_file_path, new_file_path)
-                    print(f"Moved: {accession}.fna to {output_dir}/")
+        data_path = os.path.join(extract_path, "ncbi_dataset", "data")
 
-    if os.path.exists(zip_filename):
-        os.remove(zip_filename)
-    if os.path.exists(extract_path):
-        shutil.rmtree(extract_path)
-        
+        if os.path.exists(data_path):
+            for root, dirs, files in os.walk(data_path):
+                for file in files:
+                    if file.endswith(".fna"):
+                        old_file_path = os.path.join(root, file)
+                        accession = os.path.basename(root)
+                        new_file_path = os.path.join(output_dir, f"{accession}.fna")
+                        shutil.move(old_file_path, new_file_path)
+                        print(f"Moved: {accession}.fna to {output_dir}/")
+
     print(f"Download complete. Files are in {output_dir}/\n")
 
     # NCBI's list changes, and the same seed then draws other genomes, so keep which ones these were and out
