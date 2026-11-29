@@ -115,6 +115,18 @@ class InteractiveTreeDataTest(unittest.TestCase):
         self.assertEqual(data["gene_counts"], [])
         self.assertIsNone(self.row(data, 1)["support"])
 
+    def test_clade_support_is_only_used_with_the_full_core_tree(self):
+        # Step 9 computes it for the full core result only, so beside any other XML it is an earlier run's.
+        write_run(self.folder)
+        (self.folder / "ecotype_tree_support.csv").write_text("ecotype,size,is_clade,sh_support\n1,2,True,0.268\n")
+        data = tree_data(self.folder)
+        self.assertEqual(self.row(data, 1)["sh"], "0.268")
+        self.assertEqual(data["tips"][0]["support"], "0.268")
+        (self.folder / FULL_CORE_XML).rename(self.folder / "core_g20_t1_results.xml")
+        data = tree_data(self.folder)
+        self.assertEqual(self.row(data, 1)["sh"], "")
+        self.assertEqual({tip["support"] for tip in data["tips"]}, {""})
+
     def test_strain_keeps_clones_and_environmental_metadata(self):
         write_run(self.folder)
         tip = tree_data(self.folder)["tips"][0]

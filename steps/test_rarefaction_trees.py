@@ -54,7 +54,7 @@ class RarefactionTreeModeTest(unittest.TestCase):
         self.patches = [mock.patch.object(pipeline, "ECOSIM_JAR", str(jar)),
                         mock.patch.object(pipeline, "make_trees_batch", side_effect=fake_make_trees),
                         mock.patch.object(pipeline, "reroot_tree_by_first_fasta", side_effect=fake_reroot),
-                        mock.patch.object(pipeline, "run_ecosim_batch", return_value=1)]
+                        mock.patch.object(pipeline, "run_ecosim_batch", return_value=(1, 0))]
 
     def run_steps(self, start_step=7, **kwargs):
         with self.patches[0], self.patches[1] as make_trees, self.patches[2], self.patches[3] as ecosim:

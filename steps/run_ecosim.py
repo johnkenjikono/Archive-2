@@ -107,7 +107,7 @@ def run_ecosim_batch(
     threads : int, optional
         EcoSim worker threads (EcoSim defaults to all CPUs).
 
-    Returns the number of FASTA files EcoSim succeeded on.
+    Returns (succeeded, failed): the number of FASTA files with a result (new or reused) and without one.
     """
 
     if not shutil.which("java"):
@@ -221,7 +221,7 @@ def run_ecosim_batch(
     print(f"  ❌ Failed: {failed}")
     print(f"  📊 Output directory: {output_path}")
     print("=" * 50)
-    return succeeded
+    return succeeded, failed
 
 
 if __name__ == "__main__":

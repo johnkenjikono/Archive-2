@@ -686,7 +686,7 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
             print("Error: no per-draw rarefaction trees found. Start at step 7 to build them, or drop "
                   "--per-replicate-trees to run every draw against the full core-genome tree.", file=sys.stderr)
             sys.exit(1)
-        succeeded = run_ecosim_batch(
+        succeeded, failed = run_ecosim_batch(
             fasta_dir=rarefaction_out_dir,
             # With --shared-tree no tree folder is passed, so a stale per-draw tree is never used.
             tree_dir=None if shared_tree else rarefaction_tree_dir,
@@ -699,6 +699,11 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
         )
         if not succeeded:
             print("EcoSim produced no results; keeping inputs for a rerun with --start-step 8.")
+            sys.exit(1)
+        if failed:
+            # Going on would delete the inputs the failed runs need and summarise a partial set as the result.
+            print(f"EcoSim failed on {failed} of {succeeded + failed} run(s); keeping inputs for a rerun with "
+                  "--start-step 8, which repeats only the failed run(s).")
             sys.exit(1)
         # Other delimitation methods on EcoSim's own inputs, run here before those inputs are cleaned up.
         # The EcoSim results are already saved, so a failure only warns.
@@ -760,11 +765,14 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
                       + (", the full core genome result among them" if FULL_CORE_XML in not_fitted else "")
                       + ". They are still counted in the tables, averages and plots.", file=sys.stderr)
             full_xml = os.path.join(ecosim_out_dir, FULL_CORE_XML)
+            tree_support_csv = os.path.join(ecosim_out_dir, "ecotype_tree_support.csv")
             if os.path.exists(full_xml) and os.path.exists(support_tree):
-                path = write_tree_support(full_xml, support_tree,
-                                          os.path.join(ecosim_out_dir, "ecotype_tree_support.csv"))
+                path = write_tree_support(full_xml, support_tree, tree_support_csv)
                 if path:
                     print(f"Ecotype clade support saved to {path}")
+            elif not os.path.exists(full_xml):
+                # An earlier run's table: its ecotype numbers are not those of the results now in the folder.
+                _cleanup(tree_support_csv, "ecotype clade support from an earlier run")
             if "ecotypes" in keep:
                 membership_csv = write_membership_csv(ecosim_out_dir, clone_map_path)
                 if membership_csv:
@@ -774,6 +782,16 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
                     print(f"Saved {path}")
                 if not comparison:
                     print("No full core genome result; skipped the rarefaction vs. full-core comparison.")
+            if not os.path.exists(full_xml) and os.path.exists(rarefaction_genes_path):
+                with open(rarefaction_genes_path, newline="") as f:
+                    full_core_set_up = any(row.get("file") == FULL_CORE_NAME for row in csv.DictReader(f))
+                if full_core_set_up:
+                    # Step 10, the interactive tree and --niche would fall back to the replicate with the most
+                    # genes and present it as the species' result. That fallback is for --no-full-core runs.
+                    print(f"Error: step 7 set up a full core genome run (see rarefaction_genes.csv), but its result "
+                          f"{FULL_CORE_XML} is missing. Rerun EcoSim with --start-step 8, or start at step 7 with "
+                          "--no-full-core to go without it.", file=sys.stderr)
+                    sys.exit(1)
         else:
             print("No ecotypes found or error in parsing.")
     if _stopped_after(9, stop_step):

@@ -69,7 +69,9 @@ def write_interactive_tree(ecosim_out_dir, out_html=None):
     metadata = _rows(folder / "genome_metadata.csv", "accession")
     sources = _rows(folder / "genome_sources.csv", "accession")
     papers = _rows(folder / "papers.csv", "pmid")
-    support = _rows(folder / "ecotype_tree_support.csv", "ecotype")
+    # Step 9 writes ecotype_tree_support.csv for the full core result only; beside any other XML it is an
+    # earlier run's, numbered for that run's ecotypes.
+    support = _rows(folder / "ecotype_tree_support.csv", "ecotype") if xml_path.name == FULL_CORE_XML else {}
     # ecotype_support.csv may be left over from an earlier run whose ecotype numbers mean other strains:
     # trust a row only for the full core tree and only when its members are this ecotype's members.
     members_key = {str(eco["number"]): ";".join(eco["members"]) for eco in result["ecotypes"]}

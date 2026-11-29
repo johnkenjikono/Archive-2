@@ -43,14 +43,22 @@ RESULT = f"""<?xml version="1.0" encoding="UTF-8"?>
 
 def fake_java(result_for=lambda fasta_name: RESULT, stdout="", stderr=""):
     """Stands in for `java -jar ecosim.jar`. Like EcoSim it exits 0 whether or not it saved a result:
-    result_for(FASTA name) is the text written to the -o path, or None for a run that writes nothing."""
+    result_for(FASTA name) is the text written to the -o path, or None for a run that writes nothing.
+    The FASTAs it was started on are listed in .started."""
     def run(cmd, **_):
         args = dict(arg.split("=", 1) for arg in cmd if arg[:3] in ("-s=", "-p=", "-o="))
+        run.started.append(Path(args["-s"]).name)
         text = result_for(Path(args["-s"]).name)
         if text is not None:
             Path(args["-o"]).write_text(text)
         return subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr=stderr)
+    run.started = []
     return run
+
+
+def only(fasta_name):
+    """For fake_java: a result for this FASTA and nothing for any other."""
+    return lambda name: RESULT if name == fasta_name else None
 
 
 class RunEcosimBatchTest(unittest.TestCase):
@@ -84,15 +92,15 @@ class RunEcosimBatchTest(unittest.TestCase):
         # What EcoSim does when a helper in bin/ cannot start: a line on stdout, a stack trace, exit status 0.
         java = fake_java(lambda name: None, stdout="Program hillclimb is not executable or was not found!",
                          stderr='Exception in thread "Thread-0" java.lang.NullPointerException')
-        succeeded, log = self.run_batch(java)
-        self.assertEqual(succeeded, 0)
+        counts, log = self.run_batch(java)
+        self.assertEqual(counts, (0, 1))
         self.assertIn("Failed: 1", log)
         self.assertIn("NullPointerException", log)
         self.assertNotIn("EcoSim output saved", log)
 
     def test_exit_0_with_a_complete_result_is_a_success(self):
-        succeeded, log = self.run_batch(fake_java())
-        self.assertEqual(succeeded, 1)
+        counts, log = self.run_batch(fake_java())
+        self.assertEqual(counts, (1, 0))
         self.assertIn("Failed: 0", log)
         self.assertEqual(self.xml.read_text(), RESULT)
 
@@ -105,9 +113,14 @@ class RunEcosimBatchTest(unittest.TestCase):
         self.assertTrue(self.xml.exists())
 
     def test_a_result_cut_off_mid_write_is_a_failure_and_is_not_left_for_step_9(self):
-        succeeded, _ = self.run_batch(fake_java(lambda name: RESULT[:200]))
-        self.assertEqual(succeeded, 0)
+        counts, _ = self.run_batch(fake_java(lambda name: RESULT[:200]))
+        self.assertEqual(counts, (0, 1))
         self.assertFalse(self.xml.exists())
+
+    def test_returns_how_many_runs_succeeded_and_how_many_failed(self):
+        (self.fastas / "sim_species_g1_t1.fasta").write_text(FASTA)
+        counts, _ = self.run_batch(fake_java(only("sim_species_g1_t1.fasta")))
+        self.assertEqual(counts, (1, 1))
 
 
 class Step8Test(unittest.TestCase):
@@ -148,6 +161,23 @@ class Step8Test(unittest.TestCase):
         self.run_step_8(fake_java())
         self.assertFalse(self.fastas.exists())
         self.assertEqual(len(list(self.out.glob("*_results.xml"))), 2)
+
+    def test_stops_and_keeps_the_inputs_when_one_run_failed(self):
+        # One surviving result used to be enough: the FASTAs were deleted and the run reported success.
+        with self.assertRaises(SystemExit) as stopped:
+            self.run_step_8(fake_java(only("sim_species_g1_t1.fasta")))
+        self.assertEqual(stopped.exception.code, 1)
+        self.assertEqual(len(list(self.fastas.glob("*.fasta"))), 2)
+        self.assertEqual([path.name for path in self.out.glob("*_results.xml")], ["sim_species_g1_t1_results.xml"])
+
+    def test_a_rerun_at_step_8_repeats_only_the_run_that_failed(self):
+        with self.assertRaises(SystemExit):
+            self.run_step_8(fake_java(only("sim_species_g1_t1.fasta")))
+        java = fake_java()
+        self.run_step_8(java)
+        self.assertEqual(java.started, ["full_core_genome.fasta"])
+        self.assertEqual(len(list(self.out.glob("*_results.xml"))), 2)
+        self.assertFalse(self.fastas.exists())
 
 
 if __name__ == "__main__":
