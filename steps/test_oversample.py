@@ -139,6 +139,31 @@ class Step4Test(unittest.TestCase):
         self.assertEqual(sorted(kept), ["a", "b", "c", "outgroup"])
 
 
+class RowOrderTest(unittest.TestCase):
+    """Panaroo writes the alignment rows in a different order on each run (it iterates a Python set)."""
+
+    # g6 is a clone of g2 and g7 of g1: whichever row comes first becomes the group's representative.
+    SEQS = {"outgroup": "AAAAAAAA", "g1": "CCCCCCCC", "g2": "GGGGGGGG", "g3": "TTTTTTTT", "g4": "ACACACAC",
+            "g5": "CACACACA", "g6": "GGGGGGGG", "g7": "CCCCCCCC"}
+
+    def run_step_4(self, row_order):
+        """Real steps 4, 4b and 4c (5 representatives trimmed to 3); returns the sorted FASTA and the clone map."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name)
+        alignment = base / "core_gene_alignment.aln"
+        alignment.write_text("".join(f">{name}\n{self.SEQS[name]}\n" for name in row_order))
+        (base / "core_alignment_header.embl").write_text("")
+        run_tree_pipeline(str(alignment), 4, "outgroup", str(base), threads=1, stop_step=4, sample_size=3)
+        sorted_fasta = base / "pipeline_temp_core_gene_alignment" / "tree_rdy_fastas" / "core_gene_alignment_sorted.fasta"
+        clone_map = base / "ecosim_output_core_gene_alignment" / "clone_groups.csv"
+        return sorted_fasta.read_text(), clone_map.read_text()
+
+    def test_same_genomes_in_another_row_order_give_the_same_sample(self):
+        names = sorted(self.SEQS)
+        self.assertEqual(self.run_step_4(names), self.run_step_4(names[::-1]))
+
+
 class CommandLineTest(unittest.TestCase):
     """pipeline.py as a user runs it: which flags switch the trim and the extra download on."""
 
