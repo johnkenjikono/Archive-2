@@ -170,7 +170,11 @@ def run_fastbaps(fasta, out_dir, outgroup=None, clone_map=None):
         _without(fasta, {outgroup}, ingroup)
         fasta = ingroup
     out = raw / "fastbaps_clusters.csv"
-    _run(["Rscript", "-e", FASTBAPS_R, str(fasta), str(out)])
+    try:
+        _run(["Rscript", "-e", FASTBAPS_R, str(fasta), str(out)])
+    finally:
+        if outgroup:
+            ingroup.unlink(missing_ok=True)  # R's input, nearly the size of the alignment: not a result to keep
     with open(out, newline="") as f:
         cluster_of = {r["genome"]: r["cluster"] for r in csv.DictReader(f)}
     return write_membership(membership, "fastbaps", cluster_of, clone_map, outgroup)
