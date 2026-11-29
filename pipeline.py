@@ -1486,6 +1486,24 @@ def run_csv_batch(csv_path, args):
     if failed:
         sys.exit(1)  # scripts and the window read the exit status, not the tally
 
+def _claude_unavailable():
+    """Why --niche and --papers could not reach Claude, or None when the Anthropic SDK finds a credential.
+
+    Builds the client the way steps/niche_metadata.py and steps/papers.py do, so whatever the SDK accepts
+    counts: ANTHROPIC_API_KEY from the shell or .env, ANTHROPIC_AUTH_TOKEN, or an `ant auth login` profile.
+    Nothing is sent, and the credential is never read out or printed.
+    """
+    try:
+        import anthropic  # only needed for these steps
+        client = anthropic.Anthropic()
+    except ImportError:
+        return "the anthropic package is not installed in this Python environment"
+    except Exception as exc:  # e.g. ANTHROPIC_PROFILE names a profile that does not exist
+        return f"the Anthropic client could not be set up ({type(exc).__name__})"
+    if client.api_key or client.auth_token or getattr(client, "credentials", None):
+        return None
+    return "no Anthropic credential was found (set ANTHROPIC_API_KEY in the shell or in the repository's .env file)"
+
 def main():
     parser = argparse.ArgumentParser(
         description="A complete end-to-end pipeline from downloading genomes to phylogenetic trees and EcoSim."
@@ -1622,6 +1640,14 @@ def main():
     if args.mask_recombination and args.start_step <= 4 and not gubbins_command():
         parser.error(f"--mask-recombination needs Gubbins: conda env create -f environment-gubbins.yml "
                      f"(the '{GUBBINS_ENV}' env), or run_gubbins.py on PATH")
+    # Likewise for the steps that call Claude: they run after step 10, and a missing key would only show there.
+    if (args.niche or args.papers) and args.stop_step >= 10 and not args.setup_only:
+        problem = _claude_unavailable()
+        if problem and args.niche:
+            parser.error(f"--niche and --adaptml have Claude label the genomes, but {problem}")
+        if problem:
+            # The BioProject and paper tables need no key, so --papers goes ahead without the summaries.
+            print(f"Warning: --papers will write its tables without Claude's summaries: {problem}", file=sys.stderr)
     print(f"Keeping: {', '.join(sorted(args.keep)) or 'only ecotype_summary.csv'}")
 
     if args.csv_file:

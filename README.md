@@ -392,6 +392,8 @@ modal volume get ecotype-results Treponema_pallidum/ecosim_output_core_gene_alig
 
 `--extra` passes any other `pipeline.py` flags, e.g. `--extra "--start-step 8 --outgroup-id outgroup"`. Each container gets 16 CPUs and 64 GB RAM (`CPUS` / `MEMORY_MB` at the top of `modal_app.py`) and a 24-hour limit, which is Modal's maximum. If a run fails, whatever it wrote is kept in the volume.
 
+Some optional analyses do not work on Modal. No Anthropic key reaches the container, so a run with `--niche` or `--adaptml` stops as soon as it starts, and `--papers` writes its tables without the Claude summaries. R and the delimitation tools that are not in `environment.yml` are not in the image either: `--gmyc`, `--fastbaps`, `--treecluster`, `--mptp`, `--poppunk` and `--popcogent` print a warning and write nothing, and the run still ends as a success. Use a local run for those. `--niche` and `--papers` can also be run on your own computer afterwards, on the results you download (see [Running steps on their own](#running-steps-on-their-own)).
+
 ### Resuming
 
 Every step can be skipped with `--start-step N`. For example, to rebuild the tree and everything after it from an existing core alignment:
@@ -470,6 +472,8 @@ Other delimitation methods, beside EcoSim (steps/delimitation.py; output in <spe
   --poppunk                PopPUNK strain clusters from the assemblies, in step 2 (needs poppunk)
   --popcogent              PopCOGenT gene-flow units from the assemblies, in step 2 (needs a PopCOGenT checkout)
 ```
+
+`--niche` and `--adaptml` need an Anthropic credential: `ANTHROPIC_API_KEY`, set in the shell or in a `.env` file in the repository folder. The pipeline looks for it when it starts and stops at once without one, instead of finding out after step 10. `--papers` only prints a warning, because its BioProject and paper tables are written without the summaries.
 
 Each method writes `<method>_membership.csv` in `ecotype_membership.csv`'s columns. TreeCluster writes one
 file per threshold (`treecluster_t0.01_membership.csv`). With `--niche`, every method's clusters are tested
