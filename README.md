@@ -170,7 +170,7 @@ Start with these:
 |---|---|
 | `ecotype_plots/full_core_genome_results.png` | The tree with each ecotype in its own color. This is the main figure |
 | `ecotype_plots/full_core_genome_results_pie.png` | How many genomes fall in each ecotype |
-| `ecotype_summary.csv` | Ecotype count for every replicate, including the full core genome |
+| `ecotype_summary.csv` | Ecotype count for every replicate, including the full core genome. `fit_ok` is `False` for a run EcoSim could not fit: do not read its count as an estimate |
 | `rarefaction_by_gene_count.csv` | How the count changes with 1, 4, 6, 20, 100 genes. Stable numbers mean a trustworthy estimate |
 | `ecotype_membership.csv` | Which genome belongs to which ecotype |
 
@@ -515,7 +515,7 @@ To start a run from an NCBI link (taxonomy or genome page, taxid, or accession) 
 | 6 | **Reroot** | Roots the tree on the outgroup with Biopython. GCA/GCF accession variants are matched automatically. Support values are dropped from the rooted tree, because rerooting leaves the ones near the root on the wrong branches. `--stop-step 6` stops here. |
 | 7 | **Rarefaction** | Creates 100 sub-alignments (change with `--gene-counts` / `--replicates`; `--each-gene` runs every core gene once at the 1-gene level) by concatenating whole core genes drawn at random without replacement: 1, 4, 6, 20 and 100 genes, 20 replicates each. Gene boundaries come from Panaroo's `core_alignment_header.embl`, which must sit next to the alignment (checked before step 4 starts). Genes that are all gaps in any genome, which is how Panaroo pads a gene a genome lacks, are not sampled. With `--mask-recombination` the draws come from the masked alignment, so a gene Gubbins masks entirely in some genome leaves the pool too (step 4d logs how many). The genes in each replicate are listed in `rarefaction_genes.csv`. This shows how the ecotype estimate changes with the number of genes. The whole core alignment is also added as one more replicate, `full_core_genome` (every core gene), so each subset can be compared with it; its tree is the step-5 tree. `--no-full-core` turns this off. |
 | 8 | **EcoSim** | Runs `ecosim.jar` (demarcation mode, no GUI, 6 GB heap) on each sub-alignment against the step-6 full core-genome tree, the lab's [`Rare.sh`](https://github.com/Jocelyn0830/Bacillus-Genomes/blob/main/rarefaction/Rare.sh) protocol. EcoSim reads only the alignment's length and outgroup name from the FASTA; the binning curve it fits comes from the tree, so replicates differ only through their sequence length. Per-replicate trees left by an older run are deleted, and a resume at step 8 reruns any result that may have used one. |
-| 9 | **Parse** | Counts the demarcated ecotypes in each EcoSim XML file and writes `ecotype_summary.csv`, plus `ecotype_membership.csv` listing which genome is in which ecotype for every replicate (clones expanded). It then compares every replicate with the full core genome: `rarefaction_comparison.csv` (per replicate), `rarefaction_by_gene_count.csv` (per gene count) and `ecotype_support.csv` (how often each full-core ecotype is recovered exactly at each gene count). `ecotype_summary.csv` also carries EcoSim's own confidence intervals for npop (number of ecotypes), omega and sigma, and `ecotype_tree_support.csv` gives the SH-like support of each full-core ecotype's clade. |
+| 9 | **Parse** | Counts the demarcated ecotypes in each EcoSim XML file and writes `ecotype_summary.csv`, plus `ecotype_membership.csv` listing which genome is in which ecotype for every replicate (clones expanded). It then compares every replicate with the full core genome: `rarefaction_comparison.csv` (per replicate), `rarefaction_by_gene_count.csv` (per gene count) and `ecotype_support.csv` (how often each full-core ecotype is recovered exactly at each gene count). `ecotype_summary.csv` also carries EcoSim's own confidence intervals for npop (number of ecotypes), omega and sigma, and `ecotype_tree_support.csv` gives the SH-like support of each full-core ecotype's clade. `ecotype_summary.csv` also says how well each run fitted: `criterion` is the fit tolerance EcoSim ended at (it starts at 1.50x and loosens it to 2.00x, then 5.00x, while the fit has zero likelihood), `likelihood` is the likelihood it reached there, and `fit_ok` is `False` when that likelihood is zero or npop, omega or sigma is not a finite number. EcoSim saves a result and demarcates ecotypes even then, and step 9 prints a warning with the number of such runs. They are **not** left out of the averages or the support values: `rarefaction_comparison.csv` repeats `criterion` and `fit_ok` for each replicate, and `rarefaction_by_gene_count.csv` counts them per gene count in `failed_fits`. |
 | 10 | **Plot** | Draws the tree EcoSim used for the full core genome (or, with `--no-full-core`, each 100-gene replicate) with every ecotype in its own color (`ecotype_plots/*.png`), plus an iTOL `TREE_COLORS` file per tree for the [iTOL](https://itol.embl.de) viewer, and a pie chart of genomes per ecotype (`*_pie.png`) in the same colors, and an interactive tree (`*_interactive.html`, opens offline in any browser) whose tips show ecotype, clones and any `--niche` / `--papers` metadata, with links to NCBI and PubMed. |
 
 **How the root is chosen, in order of priority:** `--outgroup-id` → the downloaded outgroup genome → the species' RefSeq reference genome (a proxy for the type strain), if it is among the sampled genomes → the sequence whose accession number is largest. An `--outgroup-id` or downloaded outgroup that is not in the alignment stops the run at step 4.
@@ -558,13 +558,15 @@ ecosim_output_core_gene_alignment/
 ├── ...
 ├── sim_species_g100_t20_results.xml
 ├── full_core_genome_results.xml      # EcoSim on every core gene
-├── ecotype_summary.csv               # file,ecotype_count + EcoSim npop/omega/sigma and their confidence intervals
+├── ecotype_summary.csv               # file,ecotype_count + EcoSim npop/omega/sigma and their confidence intervals,
+│                                     #   then criterion,likelihood,fit_ok (how well EcoSim fitted that run)
 ├── ecotype_tree_support.csv          # SH-like support of each full-core ecotype's clade
 ├── full_core_tree_support.nwk        # step-5 tree (unrooted) with support values
 ├── ecotype_ani.csv                   # --ani: ANI within vs. between ecotypes (+ to the outgroup)
 ├── genome_sources.csv, papers.csv    # --papers: BioProject, submitter, linked papers + Claude summaries
-├── rarefaction_comparison.csv        # per replicate vs. full core: count difference, adjusted Rand index, ecotypes recovered
-├── rarefaction_by_gene_count.csv     # the same, averaged per gene count
+├── rarefaction_comparison.csv        # per replicate vs. full core: count difference, adjusted Rand index, ecotypes recovered,
+│                                     #   criterion, fit_ok
+├── rarefaction_by_gene_count.csv     # the same, averaged per gene count; failed_fits = replicates with fit_ok False (included)
 ├── ecotype_support.csv               # per full-core ecotype: share of replicates that recover it exactly, per gene count
 ├── ecotype_membership.csv            # file,gene_count,trial,ecotype,ecotype_size,taxon,representative
 ├── clone_groups.csv                  # representative,member,group_size (one row per genome)

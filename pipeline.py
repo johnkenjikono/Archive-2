@@ -737,17 +737,28 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
             for filename, count in sorted(summary.items()):
                 print(f"{filename}: {count} ecotypes")
             csv_path = os.path.join(ecosim_out_dir, "ecotype_summary.csv")
+            not_fitted = []
             with open(csv_path, "w", newline="") as f:
                 writer = csv.writer(f)
                 writer.writerow(["file", "ecotype_count", "npop", "npop_ci_lower", "npop_ci_upper",
                                  "omega", "omega_ci_lower", "omega_ci_upper",
-                                 "sigma", "sigma_ci_lower", "sigma_ci_upper"])
+                                 "sigma", "sigma_ci_lower", "sigma_ci_upper",
+                                 "criterion", "likelihood", "fit_ok"])
                 for filename, count in sorted(summary.items()):
                     r = parse_ecosim_xml(os.path.join(ecosim_out_dir, filename)) or {}
                     writer.writerow([filename, count]
                                     + [v for name in ("npop", "omega", "sigma")
-                                       for v in (r.get(name), *r.get(f"{name}_ci", (None, None)))])
+                                       for v in (r.get(name), *r.get(f"{name}_ci", (None, None)))]
+                                    + [r.get("criterion"), r.get("likelihood"), r.get("fit_ok")])
+                    if r.get("fit_ok") is False:
+                        not_fitted.append(filename)
             print(f"Summary (with EcoSim confidence intervals) saved to {csv_path}")
+            if not_fitted:
+                # EcoSim still saves a result and demarcates ecotypes when its hill climb found no fit.
+                print(f"Warning: {len(not_fitted)} of {len(summary)} EcoSim result(s) have zero likelihood or "
+                      "non-finite parameters (fit_ok is False in ecotype_summary.csv)"
+                      + (", the full core genome result among them" if FULL_CORE_XML in not_fitted else "")
+                      + ". They are still counted in the tables, averages and plots.", file=sys.stderr)
             full_xml = os.path.join(ecosim_out_dir, FULL_CORE_XML)
             if os.path.exists(full_xml) and os.path.exists(support_tree):
                 path = write_tree_support(full_xml, support_tree,
