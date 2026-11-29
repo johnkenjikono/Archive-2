@@ -544,8 +544,11 @@ def plot_ecotype_tracks(xml_path, out_png, rarefaction, clone_map_path=None, out
     ax_grid.xaxis.set_ticks_position("top")
     ax_grid.set_title(_support_header(rarefaction), fontsize=9, color=MIXED_COLOR, pad=16, linespacing=1.3)
     scale = plt.cm.ScalarMappable(cmap=SUPPORT_CMAP, norm=plt.Normalize(0, 1))
-    bar_axis = fig.colorbar(scale, ax=ax_grid, orientation="horizontal", fraction=0.03, pad=0.01,
-                            format=lambda v, _: f"{v:.0%}")
+    # The color bar gets its own axes in the bottom margin: taking the room from ax_grid would shorten
+    # that track alone and draw its rows above the tips they belong to.
+    box = ax_grid.get_position()
+    cax = fig.add_axes([box.x0 + 0.1 * box.width, 0.25 / fig_h, 0.8 * box.width, 0.10 / fig_h])
+    bar_axis = fig.colorbar(scale, cax=cax, orientation="horizontal", format=lambda v, _: f"{v:.0%}")
     bar_axis.ax.tick_params(labelsize=8, colors=MIXED_COLOR, length=0)
     bar_axis.outline.set_visible(False)
 

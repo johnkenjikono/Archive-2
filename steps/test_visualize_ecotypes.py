@@ -2,6 +2,9 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
+
+from matplotlib.figure import Figure
 
 from steps.parsing import FULL_CORE_XML
 from steps.visualize_ecotypes import plot_folder
@@ -18,6 +21,36 @@ def write_xml(path, sizes):
     path.write_text(
         f'<root><phylogeny><outgroup value="outgroup"/><tree value="(outgroup:0.5,({clades}):0.1);"/></phylogeny>'
         f"<demarcation><ecotypes>{ecotypes}</ecotypes></demarcation></root>")
+
+
+def tracks_figure(test, sizes):
+    """The figure plot_folder saves as *_tracks.png for a full-core result with ecotypes of these sizes."""
+    tmp = tempfile.TemporaryDirectory()
+    test.addCleanup(tmp.cleanup)
+    folder = Path(tmp.name)
+    write_xml(folder / FULL_CORE_XML, sizes)
+    # Neighbouring ecotypes get opposite support, as step 9 would write it.
+    (folder / "ecotype_support.csv").write_text("ecotype,size,support_g1,support_g20,members\n" + "".join(
+        f"{n},{size},{n % 2:.4f},{1 - n % 2:.4f},\n" for n, size in enumerate(sizes, start=1)))
+    with mock.patch.object(Figure, "savefig", autospec=True, side_effect=Figure.savefig) as savefig:
+        test.assertEqual(plot_folder(str(folder), str(folder / "ecotype_plots"), trees=False, pies=False,
+                                     summary=False), 1)
+    return savefig.call_args.args[0]
+
+
+class TracksFigureTest(unittest.TestCase):
+    def test_support_cells_are_drawn_level_with_their_ecotype(self):
+        fig = tracks_figure(self, [6] * 10)
+        strip, grid, bar = fig.axes[1], fig.axes[4], fig.axes[5]
+        columns = len(grid.patches) // len(strip.patches)
+        for k, block in enumerate(strip.patches):
+            for cell in grid.patches[k * columns:(k + 1) * columns]:
+                for edge in ("y0", "y1"):
+                    self.assertAlmostEqual(getattr(cell.get_window_extent(), edge),
+                                           getattr(block.get_window_extent(), edge), places=6, msg=f"E{k + 1}")
+        # The color bar and its labels sit under the support columns, on the page.
+        self.assertLess(bar.get_tightbbox().y1, grid.get_window_extent().y0)
+        self.assertGreater(bar.get_tightbbox().y0, 0)
 
 
 class PlotFolderTest(unittest.TestCase):
