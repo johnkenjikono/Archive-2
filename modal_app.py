@@ -4,6 +4,8 @@ One-time:  modal run modal_app.py::download_bakta_db            (add --light for
 One run:   modal run --detach modal_app.py --species "Treponema pallidum" --outgroup "Treponema paraluiscuniculi" --extra "--sample-size 10"
            (--detach is required: the command returns at once and the run continues on Modal)
 Batch:     modal run modal_app.py --csv-file species.csv         (one container per species, in parallel)
+           (stays attached and prints each row's outcome at the end: if this terminal disconnects, Modal stops
+           every container, and --detach is not known to prevent that for a batch. See "On Modal" in the README)
 Results:   modal volume get ecotype-results Treponema_pallidum/ecosim_output_core_gene_alignment .
 Not here:  --niche and --adaptml (no Anthropic key reaches the container, so the run stops when it starts), the
            --papers summaries, and --gmyc, --fastbaps, --treecluster, --mptp, --poppunk, --popcogent (R and those

@@ -385,12 +385,16 @@ pip install modal && modal setup   # one-time: installs the client, logs in
 modal run modal_app.py::download_bakta_db                      # one-time; add --light for db-light (then pass --db db-light)
 
 modal run --detach modal_app.py --species "Treponema pallidum" --outgroup "Treponema paraluiscuniculi" --extra "--sample-size 10"   # --detach required; returns at once
-modal run modal_app.py --csv-file species.csv                  # one container per row, all in parallel
+modal run modal_app.py --csv-file species.csv                  # one container per row, all in parallel; stays attached (see below)
 
 modal volume get ecotype-results Treponema_pallidum/ecosim_output_core_gene_alignment .
 ```
 
 `--extra` passes any other `pipeline.py` flags, e.g. `--extra "--start-step 8 --outgroup-id outgroup"`. Each container gets 16 CPUs and 64 GB RAM (`CPUS` / `MEMORY_MB` at the top of `modal_app.py`) and a 24-hour limit, which is Modal's maximum. If a run fails, whatever it wrote is kept in the volume.
+
+**The batch command stays attached.** It waits until every species has ended and only then prints one line per row, `ok` or `failed`. If the terminal closes, the connection drops or the computer sleeps, Modal treats the client as gone after a few minutes and stops every container. Do not rely on `--detach` to prevent this for a batch: Modal only promises to keep alive the last function a detached command started, which is why only the single-species command uses it. Start a batch from a machine that stays awake and online until it ends (a server or cloud VM, inside `tmux`), or start the species one at a time with the single-species command.
+
+After a disconnect the per-row lines are never printed, and no file lists which rows finished. What the containers had written is still in the volume, which Modal saves every few seconds: a species that finished has an `ecotype_summary.csv` in its results folder (`modal volume ls ecotype-results <Species_name>/ecosim_output_core_gene_alignment`), and the Modal dashboard shows which containers succeeded. Running the same CSV again starts every row at step 1, the finished ones included. Genomes that already have a Bakta annotation in the volume are not annotated again, so a species cut off during annotation loses little, while one that had got past Panaroo, or had finished, is redone in full.
 
 Some optional analyses do not work on Modal. No Anthropic key reaches the container, so a run with `--niche` or `--adaptml` stops as soon as it starts, and `--papers` writes its tables without the Claude summaries. R and the delimitation tools that are not in `environment.yml` are not in the image either: `--gmyc`, `--fastbaps`, `--treecluster`, `--mptp`, `--poppunk` and `--popcogent` print a warning and write nothing, and the run still ends as a success. Use a local run for those. `--niche` and `--papers` can also be run on your own computer afterwards, on the results you download (see [Running steps on their own](#running-steps-on-their-own)).
 
