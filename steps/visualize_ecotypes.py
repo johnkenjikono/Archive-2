@@ -583,7 +583,7 @@ def plot_folder(ecosim_dir, output_dir, clone_map_path=None, gene_count="max", t
     plots that gene count; None plots all.
     Returns the number of XMLs plotted.
     """
-    xml_files = sorted(glob.glob(os.path.join(ecosim_dir, "*.xml")))
+    xml_files = sorted(glob.glob(os.path.join(glob.escape(ecosim_dir), "*.xml")))
     full_core = os.path.join(ecosim_dir, FULL_CORE_XML)
     counts = {f: int(m.group(1)) for f in xml_files if (m := _GENE_COUNT_RE.search(os.path.basename(f)))}
     if gene_count == "max" and full_core in xml_files:

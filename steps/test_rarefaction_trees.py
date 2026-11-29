@@ -85,11 +85,12 @@ class TreeCacheTest(unittest.TestCase):
 
 class RarefactionTreeModeTest(unittest.TestCase):
     """Steps 7-8 with tree building and EcoSim mocked out."""
+    folder = ""  # the species folder, under the temporary directory
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.base = Path(tmp.name)
+        self.base = Path(tmp.name) / self.folder
         results = self.base / "output_roary" / "results"
         results.mkdir(parents=True)
         self.alignment = results / "core_gene_alignment.aln"
@@ -243,6 +244,33 @@ class RarefactionTreeModeTest(unittest.TestCase):
         _, ecosim = self.run_steps(start_step=8)
         self.assertEqual(ecosim.call_args.kwargs["tree_dir"], str(self.draw_trees))
         self.assertTrue(done.exists())
+
+    def test_step_7_removes_results_of_draws_from_an_earlier_run(self):
+        # A run with other gene counts: step 9 would tabulate its results beside the new ones.
+        self.out.mkdir()
+        stale = self.out / "sim_species_g9_t1_results.xml"
+        stale.write_text("<xml/>")
+        self.run_steps()
+        self.assertFalse(stale.exists())
+
+    def test_per_replicate_trees_drops_cached_trees_built_on_other_genomes(self):
+        self.run_steps(shared_tree=False)
+        unrooted = self.base / "pipeline_temp_core_gene_alignment" / "rarefaction_trees_unrooted"
+        stale = [unrooted / "sim_species_g1_t1_tree.nwk", self.draw_trees / "sim_species_g1_t2_tree.nwk"]
+        for tree in stale:
+            tree.write_text(TREE.replace("c:", "x:"))
+        left = []
+        # make_trees_batch reuses any tree already in its folder, so a stale one must be gone by then.
+        self.patches[1] = mock.patch.object(pipeline, "make_trees_batch",
+                                            side_effect=lambda **_: left.extend(t.exists() for t in stale))
+        self.run_steps(shared_tree=False)
+        self.assertEqual(left, [False, False])
+
+
+class BracketedFolderTest(RarefactionTreeModeTest):
+    """The same steps in the folder of a species NCBI names with brackets, such as
+    "[Clostridium] scindens": glob reads an unescaped "[...]" in a path as a set of characters."""
+    folder = "[Clostridium]_scindens"
 
 
 if __name__ == "__main__":
