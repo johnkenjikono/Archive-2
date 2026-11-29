@@ -1,5 +1,7 @@
 """Run from the repo root: python -m unittest steps.test_rarefaction_trees"""
+import contextlib
 import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -7,9 +9,12 @@ from unittest import mock
 
 import pipeline
 from pipeline import run_tree_pipeline
+from steps import run_ecosim
 
 SEQS = {"outgroup": "TTTTTTTTTT", "a": "ACGTACGTAC", "b": "AAGTACGTAC", "c": "ACCTACGTAC"}
 TREE = "(outgroup:1,(a:0.1,(b:0.1,c:0.1):0.1):0.1);\n"
+# The least an EcoSim result file needs for step 8 to count the run as done.
+RESULT = "<ecosim><hillclimb><result/></hillclimb><demarcation><ecotypes><ecotype/></ecotypes></demarcation></ecosim>"
 
 
 def fake_make_trees(final_folder, tree_folder, **_):
@@ -67,10 +72,38 @@ class RarefactionTreeModeTest(unittest.TestCase):
         make_trees.assert_called_once()
         kwargs = ecosim.call_args.kwargs
         self.assertEqual(kwargs["tree_dir"], str(self.draw_trees))
-        self.assertEqual(kwargs["full_tree_path"], str(self.rooted))
+        self.assertIsNone(kwargs["full_tree_path"])  # no tree for a draw to fall back on
         self.assertEqual(sorted(p.name for p in self.draw_trees.glob("*.nwk")),
                          ["full_core_genome_tree.nwk", "sim_species_g1_t1_tree.nwk", "sim_species_g1_t2_tree.nwk"])
         self.assertEqual(len(list((self.base / "rarefaction_fastas_core_gene_alignment").glob("*.fasta"))), 3)
+
+    def test_a_draw_without_its_own_tree_is_not_run_on_the_full_tree(self):
+        # The tree builder fails on one draw. On the full tree that draw would repeat the full core genome's
+        # binning and be averaged as a replicate: what step 8 refuses when every per-draw tree is missing.
+        def no_tree_for_one_draw(final_folder, tree_folder, **_):
+            fake_make_trees(final_folder, tree_folder)
+            (Path(tree_folder) / "sim_species_g1_t2_tree.nwk").unlink()
+
+        tree_of = {}
+
+        def fake_java(cmd, **_):
+            """Stands in for EcoSim: notes the tree each FASTA was run on and saves a result."""
+            args = dict(arg.split("=", 1) for arg in cmd if arg[:3] in ("-s=", "-p=", "-o="))
+            tree_of[Path(args["-s"]).stem] = Path(args["-p"])
+            Path(args["-o"]).write_text(RESULT)
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        with self.patches[0], self.patches[2], \
+                mock.patch.object(pipeline, "make_trees_batch", side_effect=no_tree_for_one_draw), \
+                mock.patch.object(run_ecosim.shutil, "which", return_value="/usr/bin/java"), \
+                mock.patch.object(run_ecosim.subprocess, "run", side_effect=fake_java), \
+                contextlib.suppress(SystemExit):  # step 8 stops when a run has failed
+            run_tree_pipeline(str(self.alignment), 7, "outgroup", str(self.base), threads=1, stop_step=8,
+                              gene_counts=[1], replicates=2, shared_tree=False)
+        self.assertEqual(tree_of, {stem: (self.draw_trees / f"{stem}_tree.nwk").resolve()
+                                   for stem in ("full_core_genome", "sim_species_g1_t1")})
+        self.assertEqual(sorted(p.name for p in self.out.glob("*_results.xml")),
+                         ["full_core_genome_results.xml", "sim_species_g1_t1_results.xml"])
 
     def test_default_runs_every_draw_against_the_full_tree(self):
         make_trees, ecosim = self.run_steps()
