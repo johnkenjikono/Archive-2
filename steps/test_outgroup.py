@@ -1,6 +1,7 @@
 """Run from the repo root: python -m unittest steps.test_outgroup"""
 import os
 import random
+import runpy
 import stat
 import subprocess
 import sys
@@ -166,6 +167,80 @@ class Step6RootTest(unittest.TestCase):
             # No leaf has this id, so the new tree cannot be rooted.
             run_tree_pipeline(str(alignment), 6, "GCF_000777.1", str(base), threads=1, stop_step=6)
         self.assertEqual(stopped.exception.code, 1)
+
+
+DOWNLOADED = "Listeria innocua ATCC 33090 (GCF_028596125.1)"  # how outgroup.json below is shown
+
+
+def drawn_texts(draw):
+    """Every string on the figures that draw() saves."""
+    from matplotlib.figure import Figure
+    from matplotlib.text import Text
+    texts = []
+    with mock.patch.object(Figure, "savefig",
+                           lambda fig, *args, **kwargs: texts.extend(t.get_text().strip() for t in fig.findobj(Text))):
+        draw()
+    return [text for text in texts if text]
+
+
+class OutgroupLabelTest(unittest.TestCase):
+    """outgroup.json names the downloaded genome, the leaf called "outgroup". A result rooted on
+    another leaf (--outgroup-id, a type strain) must not show that name on its root."""
+
+    def results(self, root, other):
+        """A species folder with outgroup.json and a full-core EcoSim result rooted on leaf `root`."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        species = Path(tmp.name)
+        (species / "outgroup.json").write_text(
+            '{"accession": "GCF_028596125.1", "organism": "Listeria innocua", "strain": "ATCC 33090"}')
+        ecosim = species / "ecosim_output_core_gene_alignment"
+        ecosim.mkdir()
+        (ecosim / "full_core_genome_results.xml").write_text(
+            f'<ecosim><phylogeny><outgroup value="{root}"/><tree value="({root}:0.5,((a:0.01,b:0.01):0.02,'
+            f'((c:0.01,d:0.01):0.02,{other}:0.3):0.02):0.1);"/></phylogeny><demarcation><ecotypes>'
+            '<ecotype number="1"><member name="a"/><member name="b"/></ecotype>'
+            '<ecotype number="2"><member name="c"/><member name="d"/></ecotype>'
+            f'<ecotype number="3"><member name="{other}"/></ecotype></ecotypes></demarcation></ecosim>')
+        (ecosim / "ecotype_support.csv").write_text("ecotype,size,support_g1,members\n1,2,1.0,\n2,2,0.5,\n3,1,0.0,\n")
+        return species, ecosim
+
+    def step_10(self, species):
+        """What the pipeline's step 10 draws when resumed without --outgroup-id (the root id is then "outgroup")."""
+        from pipeline import run_tree_pipeline
+        return drawn_texts(lambda: run_tree_pipeline(str(species / "core_gene_alignment.aln"), 10, "outgroup",
+                                                     str(species)))
+
+    def replot(self, target, *flags):
+        """What the README's re-plot command draws: python steps/visualize_ecotypes.py <folder or XML>."""
+        script = str(Path(__file__).resolve().parent / "visualize_ecotypes.py")
+        with mock.patch.object(sys, "argv", [script, str(target), *flags]):
+            return drawn_texts(lambda: runpy.run_path(script, run_name="__main__"))
+
+    def check_forced_root(self, texts):
+        self.assertIn("GCA_000196035.1 [outgroup]", texts)
+        self.assertEqual([t for t in texts if "Listeria innocua" in t], [])
+        self.assertTrue(any("Rooted with outgroup GCA_000196035.1;" in t for t in texts), texts)
+
+    def test_step_10_does_not_name_a_forced_root_after_the_downloaded_genome(self):
+        species, _ = self.results("GCA_000196035.1", "outgroup")
+        self.check_forced_root(self.step_10(species))
+
+    def test_replot_does_not_name_a_forced_root_after_the_downloaded_genome(self):
+        _, ecosim = self.results("GCA_000196035.1", "outgroup")
+        for target in (ecosim, ecosim / "full_core_genome_results.xml"):
+            with self.subTest(target=target.name):
+                self.check_forced_root(self.replot(target))
+
+    def test_downloaded_root_is_named_from_outgroup_json(self):
+        species, ecosim = self.results("outgroup", "GCA_000196035.1")
+        for texts in (self.step_10(species), self.replot(ecosim)):
+            self.assertIn(f"{DOWNLOADED} [outgroup]", texts)
+            self.assertTrue(any(f"Rooted with outgroup {DOWNLOADED};" in t for t in texts), texts)
+
+    def test_replot_outgroup_label_names_whatever_leaf_is_the_root(self):
+        _, ecosim = self.results("GCA_000196035.1", "outgroup")
+        self.assertIn("EGD-e [outgroup]", self.replot(ecosim, "--outgroup-label", "EGD-e"))
 
 
 class AnnotatedOutgroupTest(unittest.TestCase):

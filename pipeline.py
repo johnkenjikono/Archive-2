@@ -775,9 +775,9 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
         # The summary and tracks figures are tree plots too, so the tree_plots setting covers them.
         n_plots = plot_folder(ecosim_out_dir, plots_out_dir, clone_map_path=clone_map_path, trees=trees, pies=pies,
                               # Only the downloaded genome is named in outgroup.json; a type strain or
-                              # --outgroup-id root must not inherit its species name.
-                              outgroup_label=(outgroup_label(Path(base_dir) / OUTGROUP_INFO)
-                                              if outgroup_id == "outgroup" else None),
+                              # --outgroup-id root must not inherit its species name. plot_folder goes by each
+                              # result's own root: on a resume, outgroup_id need not be what the run was rooted on.
+                              outgroup_info=Path(base_dir) / OUTGROUP_INFO,
                               summary=trees, tracks=trees)
         print(f"Plotted {n_plots} EcoSim result(s) into {plots_out_dir}")
     elif start_step <= 10:

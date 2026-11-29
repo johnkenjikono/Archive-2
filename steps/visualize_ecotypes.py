@@ -344,7 +344,8 @@ def _support_titles(fig, data, outgroup_label, what):
     title = (f"{len(data['result']['ecotypes'])} ecotypes, {sum(data['genomes'].values())} genomes "
              f"(full core genome)")
     fig.text(0.015, 1 - 0.12 / height, title, ha="left", va="top", fontsize=13, weight="bold")
-    fig.text(0.015, 1 - 0.42 / height, f"{what}  Rooted with outgroup {outgroup_label or 'outgroup'}; "
+    root = outgroup_label or data["result"]["outgroup"] or "outgroup"  # unlabelled: the root leaf's own name
+    fig.text(0.015, 1 - 0.42 / height, f"{what}  Rooted with outgroup {root}; "
              "outgroup branch not drawn.", ha="left", va="top", fontsize=9, color=MIXED_COLOR)
 
 
@@ -555,11 +556,25 @@ def plot_ecotype_tracks(xml_path, out_png, rarefaction, clone_map_path=None, out
     return True
 
 
+def _downloaded_outgroup_label(xml_path, info_path):
+    """
+    The name outgroup.json (info_path) gives the outgroup of this EcoSim result, or None. That file
+    names only the downloaded genome, which the pipeline calls "outgroup": a result rooted on another
+    leaf (--outgroup-id, a type strain) must not show its species name on the root.
+    """
+    result = parse_ecosim_xml(xml_path) if info_path else None
+    if result is None or result["outgroup"] != "outgroup":
+        return None
+    return read_outgroup_label(info_path)
+
+
 def plot_folder(ecosim_dir, output_dir, clone_map_path=None, gene_count="max", trees=True, pies=True,
-                outgroup_label=None, summary=True, tracks=True):
+                outgroup_label=None, summary=True, tracks=True, outgroup_info=None):
     """
     Plot EcoSim XMLs in ecosim_dir into output_dir: a tree (PNG + *_itol_colors.txt)
-    and/or a pie chart (*_pie.png) per XML. outgroup_label names the outgroup on the trees.
+    and/or a pie chart (*_pie.png) per XML. outgroup_label names the outgroup on the trees;
+    without one, a result rooted on the downloaded genome takes its name from outgroup_info
+    (the species folder's outgroup.json).
     For the full core genome result, when step 9 wrote ecotype_support.csv, summary and
     tracks add *_summary.png and *_tracks.png, which show each ecotype's rarefaction support.
 
@@ -589,21 +604,22 @@ def plot_folder(ecosim_dir, output_dir, clone_map_path=None, gene_count="max", t
         stem = os.path.splitext(os.path.basename(xml_file))[0]
         try:
             ok = True
+            label = outgroup_label or _downloaded_outgroup_label(xml_file, outgroup_info)
             if trees:
                 ok = plot_ecotype_tree(xml_file, os.path.join(output_dir, f"{stem}.png"),
                                        clone_map_path=clone_map_path,
                                        itol_path=os.path.join(output_dir, f"{stem}_itol_colors.txt"),
-                                       outgroup_label=outgroup_label)
+                                       outgroup_label=label)
             if pies:
                 ok = plot_ecotype_pie(xml_file, os.path.join(output_dir, f"{stem}_pie.png"),
                                       clone_map_path=clone_map_path) and ok
             if rarefaction and xml_file == full_core:
                 if summary:
                     ok = plot_ecotype_summary(xml_file, os.path.join(output_dir, f"{stem}_summary.png"), rarefaction,
-                                              clone_map_path=clone_map_path, outgroup_label=outgroup_label) and ok
+                                              clone_map_path=clone_map_path, outgroup_label=label) and ok
                 if tracks:
                     ok = plot_ecotype_tracks(xml_file, os.path.join(output_dir, f"{stem}_tracks.png"), rarefaction,
-                                             clone_map_path=clone_map_path, outgroup_label=outgroup_label) and ok
+                                             clone_map_path=clone_map_path, outgroup_label=label) and ok
             plotted += ok
         except Exception as e:
             print(f"❌ Failed to plot {os.path.basename(xml_file)}: {e}")
@@ -628,22 +644,24 @@ if __name__ == "__main__":
     parser.add_argument("--no-tracks", action="store_true",
                         help="Skip the tree-with-tracks figure with rarefaction support (full core result)")
     parser.add_argument("--outgroup-label", default=None,
-                        help=f"Name to show for the outgroup (default: read from {OUTGROUP_INFO} in the species folder)")
+                        help=f"Name to show for the outgroup (default: read from {OUTGROUP_INFO} in the species folder, "
+                             "for a result rooted on the downloaded outgroup)")
     args = parser.parse_args()
 
     folder = args.input if os.path.isdir(args.input) else os.path.dirname(os.path.abspath(args.input))
     clone_map = args.clone_map or os.path.join(folder, "clone_groups.csv")
     output = args.output or os.path.join(folder, "ecotype_plots")
     # The species folder is the parent of ecosim_output_*.
-    og_label = args.outgroup_label or read_outgroup_label(
-        os.path.join(os.path.dirname(os.path.abspath(folder)), OUTGROUP_INFO))
+    og_info = os.path.join(os.path.dirname(os.path.abspath(folder)), OUTGROUP_INFO)
 
     if os.path.isdir(args.input):
         gc = None if args.gene_count == "all" else ("max" if args.gene_count == "max" else int(args.gene_count))
         n = plot_folder(args.input, output, clone_map, gc, trees=not args.no_trees, pies=not args.no_pies,
-                        outgroup_label=og_label, summary=not args.no_summary, tracks=not args.no_tracks)
+                        outgroup_label=args.outgroup_label, summary=not args.no_summary, tracks=not args.no_tracks,
+                        outgroup_info=og_info)
         print(f"Saved {n} plot(s) to {output}")
     else:
+        og_label = args.outgroup_label or _downloaded_outgroup_label(args.input, og_info)
         out_png = output if output.endswith(".png") else os.path.join(
             output, os.path.splitext(os.path.basename(args.input))[0] + ".png")
         if not args.no_trees:
