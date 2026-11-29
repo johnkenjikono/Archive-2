@@ -649,7 +649,7 @@ python steps/post_processing.py ecosim_results # per-ecotype membership spreadsh
 python steps/niche_metadata.py Species_name/ecosim_output_core_gene_alignment "Species name"
 
 # Source BioProjects and papers (same as `pipeline.py --papers`; --no-summaries skips Claude).
-# NCBI requests retry on throttling and dropped connections; an optional NCBI_API_KEY
+# NCBI requests retry on throttling, dropped connections and error answers; an optional NCBI_API_KEY
 # raises NCBI's limit from 3 to 10 requests a second.
 python steps/papers.py Species_name/ecosim_output_core_gene_alignment "Species name"
 

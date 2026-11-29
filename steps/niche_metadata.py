@@ -87,13 +87,15 @@ def _llm_key(attrs):
 
 
 def label_with_claude(species, keys):
-    """Return {key: (host, niche)} for each distinct tuple of (field, value) pairs."""
+    """Return {key: (host, niche)} for each distinct tuple of (field, value) pairs. Lines an answer leaves
+    out are asked for once more; records still without a label are reported, and are not in the result."""
     import anthropic  # only needed for this step
 
     client = anthropic.Anthropic()
     labels = {}
-    for start in range(0, len(keys), CHUNK):
-        chunk = keys[start:start + CHUNK]
+    chunks = [keys[start:start + CHUNK] for start in range(0, len(keys), CHUNK)]
+    first_pass = len(chunks)
+    for n, chunk in enumerate(chunks):
         vocabulary = sorted({niche for _, niche in labels.values()})
         lines = [f"{i}: " + ("; ".join(f"{k}={v}" for k, v in key) or "(no metadata)") for i, key in enumerate(chunk)]
         response = client.beta.messages.create(
@@ -136,6 +138,13 @@ def label_with_claude(species, keys):
             if 0 <= item["id"] < len(chunk):
                 labels[chunk[item["id"]]] = (item["host"].strip().lower() or UNKNOWN,
                                              item["niche"].strip().lower() or UNKNOWN)
+        left_out = [key for key in chunk if key not in labels]
+        if left_out and n < first_pass:
+            chunks.append(left_out)  # asked for once more: the loop reaches this request after the others
+    unlabelled = sum(key not in labels for key in keys)
+    if unlabelled:
+        print(f"Warning: {LLM_MODEL} gave no label for {unlabelled} of {len(keys)} metadata record(s), "
+              "asked twice; their genomes are counted as unknown.")
     return labels
 
 
