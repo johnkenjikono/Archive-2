@@ -43,6 +43,16 @@ def rows(path):
         return list(csv.DictReader(handle))
 
 
+def step_9(base):
+    """Runs step 9 alone in the species folder base; returns what it printed to stderr."""
+    # From step 8 on the alignment path only names the folders, so it need not exist.
+    alignment = base / "output_roary" / "results" / "core_gene_alignment.aln"
+    warnings = io.StringIO()
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(warnings):
+        run_tree_pipeline(str(alignment), 9, "outgroup", str(base), threads=1, stop_step=9)
+    return warnings.getvalue()
+
+
 class FitMarkersTest(unittest.TestCase):
     """EcoSim's own record of how well it fitted: <criterion> and the hill climb's likelihood."""
 
@@ -99,13 +109,7 @@ class RarefactionTablesTest(unittest.TestCase):
         (self.folder / name).write_text(result_xml(ecotypes, **fit))
 
     def step_9(self):
-        """Runs step 9 alone; returns what it printed to stderr."""
-        # From step 8 on the alignment path only names the folders, so it need not exist.
-        alignment = self.base / "output_roary" / "results" / "core_gene_alignment.aln"
-        warnings = io.StringIO()
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(warnings):
-            run_tree_pipeline(str(alignment), 9, "outgroup", str(self.base), threads=1, stop_step=9)
-        return warnings.getvalue()
+        return step_9(self.base)
 
     def test_comparison_table_marks_each_replicate(self):
         compare_to_full_core(self.folder)
@@ -155,6 +159,57 @@ class RarefactionTablesTest(unittest.TestCase):
     def test_step_9_does_not_warn_when_every_result_fitted(self):
         self.write("sim_species_g1_t2_results.xml", ONE_ECOTYPE, FITTED)
         self.assertEqual(self.step_9(), "")
+
+
+class MissingFullCoreResultTest(unittest.TestCase):
+    """Step 9 in a folder that holds a replicate's result but none for the full core genome."""
+
+    SUPPORT_HEADER = "ecotype,size,is_clade,sh_support\n"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+        self.folder = self.base / "ecosim_output_core_gene_alignment"
+        self.folder.mkdir()
+        (self.folder / "sim_species_g1_t1_results.xml").write_text(result_xml(TWO_ECOTYPES, **FITTED))
+        self.tree_support = self.folder / "ecotype_tree_support.csv"
+
+    def write_manifest(self, full_core):
+        """rarefaction_genes.csv as step 7 writes it, with or without the full core genome row."""
+        (self.folder / "rarefaction_genes.csv").write_text(
+            "file,gene_count,trial,alignment_bp,genes,sampled_from\nsim_species_g1_t1,1,1,4,geneA.aln,2\n"
+            + ("full_core_genome,2,,10,all,2\n" if full_core else ""))
+
+    def test_stops_when_the_full_core_run_step_7_set_up_has_no_result(self):
+        # The plots, the interactive tree and --niche would show the replicate as the species' result.
+        self.write_manifest(full_core=True)
+        with self.assertRaises(SystemExit) as stopped:
+            step_9(self.base)
+        self.assertEqual(stopped.exception.code, 1)
+
+    def test_a_run_made_without_the_full_core_genome_is_summarised(self):
+        self.write_manifest(full_core=False)
+        step_9(self.base)
+        self.assertEqual([row["file"] for row in rows(self.folder / "ecotype_summary.csv")],
+                         ["sim_species_g1_t1_results.xml"])
+
+    def test_clade_support_left_by_an_earlier_full_core_run_is_removed(self):
+        # Its ecotype numbers belong to that run's demarcation; the interactive tree joins on them.
+        self.write_manifest(full_core=False)
+        self.tree_support.write_text(self.SUPPORT_HEADER + "1,5,True,0.268\n")
+        step_9(self.base)
+        self.assertFalse(self.tree_support.exists())
+
+    def test_clade_support_is_rewritten_when_there_is_a_full_core_result(self):
+        self.write_manifest(full_core=True)
+        (self.folder / FULL_CORE_XML).write_text(result_xml(TWO_ECOTYPES, **FITTED))
+        (self.folder / "full_core_tree_support.nwk").write_text(
+            "(outgroup:1,(a:0.1,b:0.1,c:0.1)0.950:0.1,(d:0.1,e:0.1,f:0.1)0.900:0.1);\n")
+        self.tree_support.write_text(self.SUPPORT_HEADER + "1,5,True,0.268\n")
+        step_9(self.base)
+        self.assertEqual(self.tree_support.read_text().splitlines(),
+                         [self.SUPPORT_HEADER.strip(), "1,3,True,0.950", "2,3,True,0.900"])
 
 
 if __name__ == "__main__":
