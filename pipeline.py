@@ -542,13 +542,24 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
             if mask_recombinant_regions(sorted_fasta, gene_header, presence_csv, ecosim_out_dir,
                                         os.path.join(base_dir, f"pipeline_temp_{species_name}", "gubbins"),
                                         outgroup_id, threads=threads) is None:
+                # The sorted FASTA is unmasked again: an earlier masked run's outputs (a resume reads the
+                # CSV as "masked") and the trees built on its masked alignment must not outlive this failure.
+                for name in ("recombination_masking.csv", "recombination_predictions.gff",
+                             "recombination_per_branch.tsv"):
+                    _cleanup(os.path.join(ecosim_out_dir, name), f"{name} from an earlier masked run")
+                for cached in (unrooted_tree, temp_rare_trees, rarefaction_tree_dir):
+                    _cleanup(cached, "cached tree(s) built on the masked alignment")
                 sys.exit(1)
         elif was_masked:
             for name in ("recombination_masking.csv", "recombination_predictions.gff", "recombination_per_branch.tsv"):
                 _cleanup(os.path.join(ecosim_out_dir, name), f"{name} from an earlier masked run")
     else:
         print("--- Skipping Step 4: Using existing sorted FASTA ---")
-        if mask_recombination and not os.path.exists(masking_csv):
+        if os.path.exists(masking_csv):
+            # Said with or without the flag: nothing else in a resumed run's log tells masked results apart.
+            print("Recombination was masked in step 4 of an earlier run (recombination_masking.csv); "
+                  "this run continues from the masked alignment.")
+        elif mask_recombination:
             print("Warning: --mask-recombination is applied in step 4, and the existing sorted FASTA was not "
                   "masked. Start at step 4 to mask it.", file=sys.stderr)
     # Early stops keep pipeline_temp_*/ (sorted FASTA, unrooted tree) so the run can resume.

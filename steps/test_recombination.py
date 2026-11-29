@@ -1,7 +1,10 @@
 """Run from the repo root: python -m unittest steps.test_recombination"""
+import contextlib
 import csv
+import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -241,6 +244,41 @@ class PipelineStepTest(unittest.TestCase):
         (self.alignment.parent / "gene_presence_absence.csv").unlink()
         with self.assertRaises(SystemExit):
             self.run_step_4(mask=True)
+
+    def test_a_failed_masking_rerun_leaves_no_earlier_marker_or_trees(self):
+        self.run_step_4(mask=True)
+        shutil.rmtree(self.temp)  # Gubbins's cached results go with the temp folder
+        tree = self.cached_tree()  # as if built on the masked alignment
+        failing = [sys.executable, "-c", "import sys; sys.exit(3)"]
+        with mock.patch("steps.recombination.gubbins_command", return_value=failing), self.assertRaises(SystemExit):
+            run_tree_pipeline(str(self.alignment), 4, "outgroup", str(self.base), threads=1, stop_step=4,
+                              mask_recombination=True)
+        # Step 4 has rewritten the sorted FASTA unmasked, so nothing may say or assume it is masked.
+        self.assertEqual(fasta(self.temp / "tree_rdy_fastas" / "core_gene_alignment_sorted.fasta")["g1"], SEQS["g1"])
+        outputs = [self.out / name for name in ("recombination_masking.csv", "recombination_predictions.gff",
+                                                "recombination_per_branch.tsv")]
+        self.assertEqual([path.name for path in (*outputs, tree) if path.exists()], [])
+        # So a resume with the flag gets the warning it gets when no masked run came before.
+        self.assertIn("was not masked", self.resume_at_step_5(mask=True))
+
+    def resume_at_step_5(self, mask=False):
+        """Step 5 on the existing sorted FASTA. Returns what the run printed, warnings included."""
+        def fake_make_trees(final_folder, tree_folder, **_):  # stands in for VeryFastTree
+            self.cached_tree()
+
+        log = io.StringIO()
+        with mock.patch("pipeline.make_trees_batch", side_effect=fake_make_trees), \
+                contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
+            run_tree_pipeline(str(self.alignment), 5, "outgroup", str(self.base), threads=1, stop_step=5,
+                              mask_recombination=mask)
+        return log.getvalue()
+
+    def test_a_resume_says_when_the_alignment_was_masked(self):
+        self.run_step_4(mask=True)
+        for flag in (False, True):  # the flag is only applied in step 4, so the resume says it either way
+            self.assertIn("Recombination was masked", self.resume_at_step_5(mask=flag))
+        self.run_step_4(mask=False)
+        self.assertNotIn("Recombination was masked", self.resume_at_step_5())
 
 
 class CommandLineTest(unittest.TestCase):
