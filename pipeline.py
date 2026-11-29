@@ -1411,6 +1411,8 @@ def run_csv_batch(csv_path, args):
     print("\n" + "=" * 80)
     print(f"CSV batch complete. Succeeded: {succeeded}, Failed: {failed}")
     print("=" * 80)
+    if failed:
+        sys.exit(1)  # scripts and the window read the exit status, not the tally
 
 def main():
     parser = argparse.ArgumentParser(

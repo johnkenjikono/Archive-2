@@ -286,6 +286,14 @@ def find_interactive_trees(root: Path) -> list[Path]:
     return sorted(root.glob(pattern)) + sorted(root.glob(f"*/{pattern}"))
 
 
+def failed_status(values: FormValues, step_text: str) -> str:
+    """Status line for a run that exited non-zero."""
+    if values.mode == "csv":
+        # pipeline.py exits non-zero when any row failed; step_text is only where the last row ended.
+        return "❌ Batch ended with errors — see the log"
+    return f"❌ Failed at {step_text}"
+
+
 def find_bakta_dbs(roots: list[Path] | None = None) -> list[str]:
     """Installed Bakta DB folders (`db` / `db-light` holding version.json) in the usual download spots."""
     if roots is None:
@@ -925,7 +933,14 @@ def main() -> None:
                     self.tree_btn.configure(state="normal")
                 return
             self._log("Pipeline failed — see the messages above.")
-            self._finish(f"❌ Failed at {self._step_text}")
+            self._finish(failed_status(self._pending_values, self._step_text))
+            if self._pending_values.mode == "csv":
+                # A failed row fails the batch, but the rows that finished still have results to open.
+                out = results_dir(self._pending_values)
+                if find_ecotype_summaries(out):
+                    self.open_btn.configure(state="normal")
+                if find_interactive_trees(out):
+                    self.tree_btn.configure(state="normal")
 
         def _on_close(self) -> None:
             if self.runner.running:
