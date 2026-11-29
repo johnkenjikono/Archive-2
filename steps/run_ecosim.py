@@ -193,8 +193,17 @@ def run_ecosim_batch(
 
             if result.stdout.strip():
                 print(result.stdout.strip())
-            print(f"✅ EcoSim output saved: {xml_output}")
-            succeeded += 1
+            # EcoSim exits 0 on most of its own failures (a helper in bin/ that cannot start, a FASTA it
+            # rejects, an exception in its worker thread), so only a complete result file counts. Its age
+            # is not compared with the inputs here: an earlier file was removed above, so this run wrote it.
+            if _finished_result(xml_output):
+                print(f"✅ EcoSim output saved: {xml_output}")
+                succeeded += 1
+            else:
+                failed += 1
+                xml_output.unlink(missing_ok=True)  # as above: nothing incomplete for Step 9 to parse
+                print(f"❌ EcoSim error for {fasta_path.name}: exited without a complete result. "
+                      f"{(result.stderr or '').strip()[-500:]}")
         except subprocess.CalledProcessError as e:
             failed += 1
             stderr = (e.stderr or "").strip()
