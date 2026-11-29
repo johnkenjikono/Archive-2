@@ -640,6 +640,7 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
             stem = Path(fasta).stem
             unrooted = os.path.join(temp_rare_trees, f"{stem}_tree.nwk")
             if not (os.path.exists(unrooted) and os.path.getsize(unrooted) > 0):
+                print(f"  {stem}: no tree was built, so EcoSim will not run this draw")
                 continue
             # Rerooting is chatty and runs 100x; only show the log when it fails.
             log = io.StringIO()
@@ -653,7 +654,7 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
             if ok:
                 rerooted += 1
             else:
-                print(f"  {stem}: reroot failed, falling back to the full tree")
+                print(f"  {stem}: reroot failed, so EcoSim will not run this draw")
                 print(log.getvalue())
         print(f"Rerooted {rerooted} sub-alignment trees in {rarefaction_tree_dir}")
     else:
@@ -690,7 +691,9 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
             fasta_dir=rarefaction_out_dir,
             # With --shared-tree no tree folder is passed, so a stale per-draw tree is never used.
             tree_dir=None if shared_tree else rarefaction_tree_dir,
-            full_tree_path=rerooted_tree,
+            # With per-draw trees no full tree is passed: a draw whose own tree is missing is then reported
+            # as failed instead of repeating the full core genome's binning (see the refusal above).
+            full_tree_path=rerooted_tree if shared_tree else None,
             output_dir=ecosim_out_dir,
             ecosim_jar=ECOSIM_JAR,
             ecosim_dir=ECOSIM_DIR,
