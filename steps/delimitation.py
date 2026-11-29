@@ -227,7 +227,7 @@ def run_popcogent(genomes, out_dir, threads=8):
     _run(conda_py + [str(src / "cluster.py"), "--base_name", "popcogent", "--length_bias_file",
                      str(raw / "popcogent.length_bias.txt"), "--output_directory", str(raw),
                      "--infomap_path", env["INFOMAP_PATH"]], cwd=raw)
-    tab = glob.glob(str(raw / "popcogent_*.cluster.tab.txt"))
+    tab = glob.glob(os.path.join(glob.escape(str(raw)), "popcogent_*.cluster.tab.txt"))
     if not tab:
         raise RuntimeError(f"PopCOGenT wrote no cluster table in {raw}")
     with open(tab[0], newline="") as f:

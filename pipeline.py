@@ -484,7 +484,7 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
     if shared_tree is None:
         # Neither flag given: a new step 7 uses the shared tree, but a resume keeps the per-draw trees an
         # earlier run built (the old default) instead of deleting its finished EcoSim results.
-        shared_tree = start_step <= 7 or not glob.glob(os.path.join(rarefaction_tree_dir, "*.nwk"))
+        shared_tree = start_step <= 7 or not glob.glob(os.path.join(glob.escape(rarefaction_tree_dir), "*.nwk"))
         if not shared_tree:
             print("Per-draw trees from an earlier run found; using them (pass --shared-tree to rerun on the full tree).")
     temp_rare_trees = os.path.join(base_dir, f"pipeline_temp_{species_name}", "rarefaction_trees_unrooted")
@@ -674,7 +674,7 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
             include_full=full_core,
         )
         # Only now that the new FASTAs are written: a step 7 that fails leaves the earlier results in place.
-        for stale_xml in glob.glob(os.path.join(ecosim_out_dir, "*_results.xml")):
+        for stale_xml in glob.glob(os.path.join(glob.escape(ecosim_out_dir), "*_results.xml")):
             os.remove(stale_xml)
     if start_step <= 7 and shared_tree:
         # The lab's Rare.sh protocol: EcoSim runs every draw against the one full core-genome tree.
@@ -691,7 +691,8 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
             _cleanup(rarefaction_tree_dir, "per-draw trees built on an earlier run's genes")
         _drop_stale_trees(
             sorted_fasta,
-            glob.glob(os.path.join(temp_rare_trees, "*.nwk")) + glob.glob(os.path.join(rarefaction_tree_dir, "*.nwk")),
+            glob.glob(os.path.join(glob.escape(temp_rare_trees), "*.nwk"))
+            + glob.glob(os.path.join(glob.escape(rarefaction_tree_dir), "*.nwk")),
             "rarefaction tree(s)",
         )
         if full_core:
@@ -705,7 +706,7 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
         )
         os.makedirs(rarefaction_tree_dir, exist_ok=True)
         rerooted = 0
-        for fasta in sorted(glob.glob(os.path.join(rarefaction_out_dir, "*.fasta"))):
+        for fasta in sorted(glob.glob(os.path.join(glob.escape(rarefaction_out_dir), "*.fasta"))):
             stem = Path(fasta).stem
             unrooted = os.path.join(temp_rare_trees, f"{stem}_tree.nwk")
             if not (os.path.exists(unrooted) and os.path.getsize(unrooted) > 0):
@@ -750,12 +751,12 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
         if not (ECOSIM_JAR and os.path.exists(ECOSIM_JAR)):
             print("EcoSim jar not found. Set ECOSIM_JAR: export ECOSIM_JAR=~/ecosim/ecosim.jar")
             sys.exit(1)  # keep rarefaction FASTAs + tree so the run can resume with --start-step 8
-        has_draw_trees = bool(glob.glob(os.path.join(rarefaction_tree_dir, "*.nwk")))
+        has_draw_trees = bool(glob.glob(os.path.join(glob.escape(rarefaction_tree_dir), "*.nwk")))
         if shared_tree and has_draw_trees:
             # Left by a default step 7, so finished results may have used them: rerun every draw
             # against the full tree instead.
             print("Per-draw trees found; --shared-tree reruns every draw on the full core-genome tree.")
-            for stale_xml in glob.glob(os.path.join(ecosim_out_dir, "*_results.xml")):
+            for stale_xml in glob.glob(os.path.join(glob.escape(ecosim_out_dir), "*_results.xml")):
                 os.remove(stale_xml)
             _cleanup(rarefaction_tree_dir, "per-draw rarefaction trees")
         elif not shared_tree and not has_draw_trees:

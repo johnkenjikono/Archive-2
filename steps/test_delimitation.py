@@ -89,6 +89,24 @@ class PopPUNKTest(unittest.TestCase):
             self.assertEqual(sorted(load_membership(out)[1]), ["GCA_1.1", "GCA_2.1"])
 
 
+class PopCOGenTTest(unittest.TestCase):
+    def test_the_cluster_table_is_found_in_a_folder_named_with_brackets(self):
+        """NCBI writes some species as "[Clostridium] scindens", and the run folder takes that name."""
+        def fake_run(cmd, **kwargs):
+            if "--output_directory" in cmd:  # cluster.py, which names its table after the clonal cutoff
+                out = Path(cmd[cmd.index("--output_directory") + 1])
+                (out / "popcogent_0.000355362.txt.cluster.tab.txt").write_text(
+                    "Strain\tMain_cluster\nGCA_1.1\t0\nGCA_2.1\t1\n")
+
+        tools = dict.fromkeys(("POPCOGENT_DIR", "MUGSY_PATH", "MUGSY_ENV", "INFOMAP_PATH"), "/not/used")
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(delimitation, "_run", fake_run), \
+                mock.patch.dict("os.environ", tools):
+            run = Path(d) / "[Clostridium]_scindens"
+            genomes = [run / "input" / f"{name}.fna" for name in ("GCA_1.1", "outgroup", "GCA_2.1")]
+            out = delimitation.run_popcogent(genomes, run / "delimitation", threads=1)
+            self.assertEqual(load_membership(out)[1], {"GCA_1.1": "0", "GCA_2.1": "1"})
+
+
 class FastbapsIngroupTest(unittest.TestCase):
     def test_the_outgroup_is_left_out_of_the_alignment(self):
         seen = {}
