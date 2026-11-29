@@ -181,7 +181,7 @@ def write_interactive_tree(ecosim_out_dir, out_html=None):
     page = (_TEMPLATE
             .replace("__TITLE__", html.escape(title))
             .replace("__SUBTITLE__", html.escape(subtitle))
-            .replace("__DATA__", json.dumps(data, ensure_ascii=False).replace("</", "<\\/")))
+            .replace("__DATA__", json.dumps(data, ensure_ascii=False).replace("<", "\\u003c")))
     out_html.parent.mkdir(parents=True, exist_ok=True)
     out_html.write_text(page)
     return out_html
