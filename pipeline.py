@@ -77,6 +77,11 @@ ECOSIM_DIR = os.environ.get("ECOSIM_DIR") or str(_default_ecosim_dir())
 # Applied only to a run that starts at step 1.
 MAX_GFF_FILES = 201
 
+# Step 2 stops when Bakta fails on more than this share of the genomes (or on the outgroup). Below the
+# default --oversample of 15%, so a few failed genomes are still covered by the spare ones; more than
+# this means the run itself is in trouble (wrong --db, out of memory, full disk).
+MAX_FAILED_ANNOTATION_SHARE = 0.10
+
 PANGENOME_FILES = (
     "gene_presence_absence.csv",
     "gene_presence_absence.Rtab",
@@ -289,6 +294,7 @@ def process_species_genome(species_name, sample_size, output_dir, random_seed=42
 
         data_path = os.path.join(extract_path, "ncbi_dataset", "data")
 
+        arrived = set()  # without the GCA_/GCF_ prefix: the two name one assembly
         if os.path.exists(data_path):
             for root, dirs, files in os.walk(data_path):
                 for file in files:
@@ -297,8 +303,17 @@ def process_species_genome(species_name, sample_size, output_dir, random_seed=42
                         accession = os.path.basename(root)
                         new_file_path = os.path.join(output_dir, f"{accession}.fna")
                         shutil.move(old_file_path, new_file_path)
+                        arrived.add(accession[4:])
                         print(f"Moved: {accession}.fna to {output_dir}/")
 
+    # Nothing else checks the zip against the request, and a short download would pass as complete.
+    missing = [accession for accession in selected_accessions if accession[4:] not in arrived]
+    if missing:
+        print(f"Warning: {len(missing)} of the {len(selected_accessions)} requested assemblies did not arrive: "
+              f"{', '.join(missing)}", file=sys.stderr)
+        if len(missing) == len(selected_accessions):
+            print(f"Error: none of the assemblies requested for {species_name} were downloaded.", file=sys.stderr)
+            sys.exit(1)
     print(f"Download complete. Files are in {output_dir}/\n")
 
     # NCBI's list changes, and the same seed then draws other genomes, so keep which ones these were and out
@@ -1190,9 +1205,19 @@ def run_pipeline_for_species(species_name, outgroup_name, args):
         print(f"Found {len(fasta_files)} FASTA files to process ({jobs} parallel Bakta job(s), {threads_per_job} thread(s) each).")
         with ThreadPoolExecutor(max_workers=jobs) as pool:
             results = list(pool.map(lambda f: run_bakta(f, bakta_dir, args.db, threads_per_job), fasta_files))
-        failed = sum(r is None for r in results)
+        failed = [f.name for f, r in zip(fasta_files, results) if r is None]
         if failed:
-            print(f"Warning: Bakta failed on {failed}/{len(fasta_files)} genome(s).", file=sys.stderr)
+            print(f"Warning: Bakta failed on {len(failed)}/{len(fasta_files)} genome(s): {', '.join(failed)}",
+                  file=sys.stderr)
+            outgroup_failed = any(Path(name).stem == "outgroup" for name in failed)
+            if outgroup_failed or len(failed) > MAX_FAILED_ANNOTATION_SHARE * len(fasta_files):
+                # Stop here, before input/ is deleted: without its outgroup the run would only fail at
+                # step 6, and with this many genomes gone it would not be the sample that was asked for.
+                reason = "the outgroup" if outgroup_failed else f"more than {MAX_FAILED_ANNOTATION_SHARE:.0%} of the genomes"
+                print(f"Error: Bakta failed on {reason}. The genomes and the finished annotations are kept: "
+                      "fix the cause and rerun the same command, which annotates only the genomes still missing.",
+                      file=sys.stderr)
+                sys.exit(1)
         if args.ani:
             print(f"\n--- FastANI all-vs-all on {len(fasta_files)} genomes ---")
             if run_fastani(fasta_files, base_dir / "fastani.tsv", args.threads):

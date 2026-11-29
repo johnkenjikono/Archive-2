@@ -33,6 +33,9 @@ class FakeTools:
         self.lookup_failures = []           # stderr of `datasets summary` calls that exit 1, one per call
         self.lookups = 0                    # `datasets summary` calls made
         self.corrupt = set()                # accessions whose genome is damaged inside the zip
+        self.withheld = set()               # requested accessions the zip leaves out
+        self.filed_as = {}                  # requested accession -> the accession the zip files it under
+        self.bakta_failures = set()         # genomes Bakta exits 1 on
         self.annotated = []                 # genomes Bakta was run on
         self.panaroo_genomes = None         # genomes Panaroo was given, in order
 
@@ -53,6 +56,8 @@ class FakeTools:
     def bakta(self, cmd):
         prefix = cmd[cmd.index("--prefix") + 1]
         self.annotated.append(prefix)
+        if prefix in self.bakta_failures:
+            return 1, "", ""
         (Path(cmd[cmd.index("--output") + 1]) / f"{prefix}.gff3").write_text("")
         return 0, "", ""
 
@@ -71,8 +76,9 @@ class FakeTools:
 
     def download(self, cmd):
         zip_path = Path(cmd[cmd.index("--filename") + 1])
+        requested = Path(cmd[cmd.index("--inputfile") + 1]).read_text().split()
         with zipfile.ZipFile(zip_path, "w") as archive:
-            for accession in Path(cmd[cmd.index("--inputfile") + 1]).read_text().split():
+            for accession in (self.filed_as.get(a, a) for a in requested if a not in self.withheld):
                 archive.writestr(f"ncbi_dataset/data/{accession}/{accession}_ASM1v1_genomic.fna",
                                  f">{accession}\nACGT\n")
         for accession in self.corrupt:  # one changed base, so the genome no longer matches its checksum
@@ -172,6 +178,41 @@ class DownloadScratchTest(unittest.TestCase):
         self.assertEqual(folders, ["input"])  # the folder it unpacked in is gone
 
 
+class DownloadCheckTest(unittest.TestCase):
+    """Step 1 compares the genomes NCBI's zip held with the assemblies it asked for."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.input = Path(tmp.name) / "Fake_alpha" / "input"
+        self.tools = FakeTools({"Fake alpha": ALPHA})
+        patcher = mock.patch.object(subprocess, "run", self.tools)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def download(self):
+        """Real step 1; returns what it printed."""
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            pipeline.process_species_genome("Fake alpha", 10, str(self.input))
+        return out.getvalue()
+
+    def test_assemblies_missing_from_the_download_are_named(self):
+        self.tools.withheld = {ALPHA[1]}
+        self.assertIn(f"1 of the 3 requested assemblies did not arrive: {ALPHA[1]}", self.download())
+        self.assertEqual(sorted(path.name for path in self.input.iterdir()), [f"{ALPHA[0]}.fna", f"{ALPHA[2]}.fna"])
+
+    def test_a_download_with_none_of_the_assemblies_stops_the_run(self):
+        self.tools.withheld = set(ALPHA)
+        with self.assertRaises(SystemExit) as stop:
+            self.download()
+        self.assertEqual(stop.exception.code, 1)
+
+    def test_the_refseq_copy_of_a_requested_assembly_is_not_missing(self):
+        self.tools.filed_as = {ALPHA[0]: "GCF_" + ALPHA[0][4:]}  # GCA_x and GCF_x are one assembly
+        self.assertNotIn("did not arrive", self.download())
+
+
 class GenomeCapTest(unittest.TestCase):
     """The cap on genomes annotated and clustered is this run's own download count (230 + the outgroup
     by default), so it binds only a run that downloads. A local genome folder, or a resume that does not
@@ -214,6 +255,71 @@ class GenomeCapTest(unittest.TestCase):
         self.seed_input()  # genomes an earlier run left in input/, beside the two this run downloads
         self.pipeline("--sample-size", 2, "--oversample", 0, "--stop-step", 2, "--db", self.work)
         self.assertLessEqual(len(self.tools.annotated), pipeline.MAX_GFF_FILES)
+
+
+class AnnotationFailureTest(unittest.TestCase):
+    """Step 2 stops, with the genomes still on disk, when Bakta fails on the outgroup or on too many
+    genomes. A few failed genomes are named and the run goes on, as the oversample allows for."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.work = Path(tmp.name)
+        self.input = self.work / "Fake_alpha" / "input"
+        self.input.mkdir(parents=True)
+        self.genomes = [f"GCA_{i:09d}.1" for i in range(1, 21)]
+        for name in self.genomes:
+            (self.input / f"{name}.fna").write_text(f">{name}\nACGT\n")
+        self.tools = FakeTools()
+        patcher = mock.patch.object(subprocess, "run", self.tools)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def pipeline(self, *flags):
+        return run_main("--species", "Fake alpha", "--workdir", self.work, "--start-step", 2, "--db", self.work, *flags)
+
+    def genomes_on_disk(self):
+        return sorted(path.name for path in self.input.iterdir()) if self.input.exists() else []
+
+    def test_a_failed_outgroup_stops_step_2_and_the_rerun_annotates_only_the_outgroup(self):
+        flags = ("--outgroup", "GCF_900000001.1", "--stop-step", 3)
+        self.tools.bakta_failures = {"outgroup"}
+        code, out = self.pipeline(*flags)
+        self.assertEqual(code, 1, out)
+        self.assertIsNone(self.tools.panaroo_genomes)  # it used to surface at step 6, after Panaroo and the tree
+        self.assertEqual(self.genomes_on_disk(), [*(f"{g}.fna" for g in self.genomes), "outgroup.fna"])
+
+        self.tools.bakta_failures, self.tools.annotated = set(), []
+        code, out = self.pipeline(*flags)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.tools.annotated, ["outgroup"])
+        self.assertEqual(self.tools.panaroo_genomes, ["outgroup", *self.genomes])
+
+    def test_every_genome_failing_stops_with_the_genomes_kept(self):
+        # What a wrong --db does. The downloads used to be deleted before the run noticed.
+        self.tools.bakta_failures = set(self.genomes)
+        code, out = self.pipeline("--no-auto-outgroup", "--stop-step", 2)
+        self.assertEqual(code, 1, out)
+        self.assertEqual(self.genomes_on_disk(), [f"{g}.fna" for g in self.genomes])
+
+    def test_a_failed_genome_is_named_and_the_run_goes_on(self):
+        self.tools.bakta_failures = {self.genomes[6]}
+        code, out = self.pipeline("--no-auto-outgroup", "--stop-step", 2)
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"Bakta failed on 1/20 genome(s): {self.genomes[6]}.fna", out)
+
+    def test_failures_up_to_the_allowed_share_do_not_stop_the_run(self):
+        allowed = int(pipeline.MAX_FAILED_ANNOTATION_SHARE * len(self.genomes))
+        self.tools.bakta_failures = set(self.genomes[:allowed])
+        code, out = self.pipeline("--no-auto-outgroup", "--stop-step", 2)
+        self.assertEqual(code, 0, out)
+
+    def test_more_than_the_allowed_share_stops_the_run(self):
+        allowed = int(pipeline.MAX_FAILED_ANNOTATION_SHARE * len(self.genomes))
+        self.tools.bakta_failures = set(self.genomes[:allowed + 1])
+        code, out = self.pipeline("--no-auto-outgroup", "--stop-step", 2)
+        self.assertEqual(code, 1, out)
+        self.assertEqual(self.genomes_on_disk(), [f"{g}.fna" for g in self.genomes])
 
 
 class LookupFailureTest(unittest.TestCase):
