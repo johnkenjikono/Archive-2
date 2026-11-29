@@ -399,10 +399,10 @@ Every step can be skipped with `--start-step N`. For example, to rebuild the tre
 ```bash
 python pipeline.py --species "Bacillus subtilis" --start-step 4 \
   --input-fasta path/to/core_gene_alignment.aln \
-  --outgroup-id GCF_000009045.1 --no-auto-outgroup
+  --outgroup-id GCF_000009045.1
 ```
 
-When resuming, pass both `--outgroup-id` and `--no-auto-outgroup` to skip the NCBI lookups. Use `--outgroup-id outgroup` if an outgroup genome was annotated in the original run.
+When resuming at step 3 or later, pass `--outgroup-id` to skip the NCBI lookup. Use `--outgroup-id outgroup` if an outgroup genome was annotated in the original run. `--no-auto-outgroup` adds nothing there: an outgroup is only chosen in a run that annotates genomes (one that includes step 2).
 
 A step can be skipped only while the files it reads are still on disk. Steps 5–7 read `pipeline_temp_<alignment>/` (the sorted alignment and the unrooted tree), which a run deletes when it finishes, and step 8 reads the rarefaction FASTAs, which are deleted after EcoSim unless you `--keep rarefaction`. So in a folder whose run finished, resume at step 4 (with the alignment) or at step 9 (to parse the results again). If the inputs of the step you start at are gone, the pipeline says which and stops before it deletes any earlier results.
 
@@ -543,6 +543,8 @@ Each species gets its own folder, `<workdir>/<Species_name>/`. Intermediates are
 | `pie_charts` | **kept** | `ecotype_plots/*_pie.png` |
 
 `ecotype_summary.csv`, `clone_groups.csv` and `rarefaction_genes.csv` are always kept. `pipeline_temp_<alignment>/` (sorted FASTA, unrooted tree) is deleted when a run finishes step 10; a run that stops earlier or fails keeps it so it can be resumed, and the tree in it is reused only while the sorted FASTA is unchanged. Every run also writes `run_parameters.json` with its settings and the kept/discarded items.
+
+A resume (`--start-step 2` or later) does not replace `run_parameters.json`: it is added to the file's `invocations` list, so the settings at the top stay those of the run being resumed. Only `outgroup` there is updated, by a resume at step 2, which annotates the genomes and so settles the outgroup. Step 1 also saves the assemblies it drew, and how many NCBI listed at the time, in `sampled_accessions.json`.
 
 ```bash
 python pipeline.py --species "Bacillus subtilis" --db bakta_db/db --keep core_alignment   # defaults + the alignment

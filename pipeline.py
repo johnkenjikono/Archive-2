@@ -190,7 +190,8 @@ def setup_directories(base_dir: Path):
         
     return input_dir, bakta_dir, roary_dir
 
-def get_random_accessions(species_name, sample_size=200, random_seed=42):
+def get_random_accessions(species_name, sample_size=200, random_seed=42, info=None):
+    """info, when given, is a dict that receives how many distinct assemblies NCBI listed: the pool drawn from."""
     cmd = [
         "datasets", "summary", "genome", "taxon", species_name,
         "--assembly-level", "chromosome,complete",
@@ -223,6 +224,8 @@ def get_random_accessions(species_name, sample_size=200, random_seed=42):
     # GCA_x and GCF_x are the GenBank/RefSeq copies of one assembly; keep one (GCF sorts last, wins).
     # Duplicate identical genomes crash Panaroo (KeyError in collapse_families).
     accessions = sorted({a[4:]: a for a in sorted(set(accessions))}.values())
+    if info is not None:
+        info["assemblies_listed"] = len(accessions)
     if not accessions:
         return []
 
@@ -266,7 +269,8 @@ def process_species_genome(species_name, sample_size, output_dir, random_seed=42
     print(f"--- Downloading genomes for {species_name} ---")
     print(f"============================================================\n")
 
-    selected_accessions = get_random_accessions(species_name, sample_size, random_seed)
+    drawn = {}
+    selected_accessions = get_random_accessions(species_name, sample_size, random_seed, drawn)
     if not selected_accessions:
         print(f"No chromosome/complete assemblies found for {species_name}")
         sys.exit(1)
@@ -298,6 +302,12 @@ def process_species_genome(species_name, sample_size, output_dir, random_seed=42
         shutil.rmtree(extract_path)
         
     print(f"Download complete. Files are in {output_dir}/\n")
+
+    # NCBI's list changes, and the same seed then draws other genomes, so keep which ones these were and out
+    # of how many. Beside output_dir, which is deleted after Bakta, and only now that the genomes are here:
+    # a download that failed has exited above and leaves the list of an earlier run's sample.
+    with open(os.path.join(os.path.dirname(os.path.abspath(output_dir)), "sampled_accessions.json"), "w") as f:
+        json.dump({**drawn, "accessions": selected_accessions}, f, indent=2)
 
 def find_fasta_files(input_dir: Path):
     extensions = ("*.fasta", "*.fa", "*.fna")
@@ -932,12 +942,15 @@ def _outgroup_first(paths):
 def _probe_version(cmd, conda_env=None, timeout=90):
     """First line of a tool's version output, or None if it cannot be run.
 
-    `conda run -n <env>` is tried first and the bare command only as a fallback, matching how
-    run_bakta/run_panaroo invoke these tools: the named env must win, because an older copy of
-    the same tool may sit earlier on PATH (conda's base env is a common source of one) and
-    probing that would record a version the run never used. Where the named env does not exist
-    -- a single-environment install, where the tools are on PATH by design -- the fallback is
-    what answers. Version text goes to stderr for several of these tools (mafft, FastTree), so
+    A tool is probed the way its step runs it, or the record would name a version the run never
+    used. run_bakta calls bare `bakta`, and Panaroo (which calls mafft) runs under the pipeline's
+    own interpreter, so with the pipeline's environment active these are the copies on PATH and
+    are probed bare. conda_env is for a tool the pipeline itself runs with `conda run -n <env>`
+    when that environment exists (Gubbins, steps/recombination.py): the env is tried first and the
+    bare command only as a fallback, because another copy of the tool may sit on PATH (conda's
+    base env is a common source of one).
+
+    Version text goes to stderr for several of these tools (mafft, FastTree), so
     both streams are read. Anything that exits non-zero yields None: recording nothing is safer
     than recording an error message as if it were a version.
     """
@@ -1020,21 +1033,27 @@ def collect_provenance(db_path):
         "pipeline": _pipeline_commit(),
         "python": sys.version.split()[0],
         "platform": platform.platform(),
-        "bakta": _probe_version(["bakta", "--version"], conda_env="bakta_env"),
-        "panaroo": _probe_version(["panaroo", "--version"], conda_env="panaroo_env"),
-        "mafft": _probe_version(["mafft", "--version"], conda_env="panaroo_env"),
+        "bakta": _probe_version(["bakta", "--version"]),
+        "panaroo": _probe_version(["panaroo", "--version"]),
+        "mafft": _probe_version(["mafft", "--version"]),
         "veryfasttree": _fasttree_version(),
         "datasets": _probe_version(["datasets", "--version"]),
         "gubbins": _probe_version(["run_gubbins.py", "--version"], conda_env=GUBBINS_ENV),
         "ecosim_jar": _ecosim_jar_info(),
     }
 
-def write_run_parameters(base_dir, species_name, outgroup_name, args):
-    """Record the settings and what was kept, so a results folder explains itself."""
+def write_run_parameters(base_dir, species_name, outgroup_name, args, started=None):
+    """Record the settings and what was kept, so a results folder explains itself.
+
+    A run from step 1 starts the record. A resume is added to its "invocations" list instead, with
+    its own start_step and stop_step: replacing the record would put the resume's defaults where
+    the sample size, seed and clone threshold of the run it resumes are.
+    started is when the invocation began, for a caller that gets here later than that.
+    """
     params = {
         "species": species_name,
         "outgroup": outgroup_name or None,
-        "started": datetime.now().isoformat(timespec="seconds"),
+        "started": started or datetime.now().isoformat(timespec="seconds"),
         "kept": sorted(args.keep),
         "discarded": sorted(set(KEEP_ITEMS) - args.keep),
         **{k: v for k, v in vars(args).items()
@@ -1047,8 +1066,29 @@ def write_run_parameters(base_dir, species_name, outgroup_name, args):
         "software": collect_provenance(getattr(args, "db", None)),
         "bakta_db": _bakta_db_version(getattr(args, "db", None)),
     }
-    with open(Path(base_dir) / "run_parameters.json", "w") as f:
-        json.dump(params, f, indent=2)
+    path = Path(base_dir) / "run_parameters.json"
+    record = params
+    if args.start_step > 1:
+        try:
+            earlier = json.loads(path.read_text())
+        except (OSError, ValueError):
+            earlier = None  # no record yet, or an unreadable one: this run starts it
+        if isinstance(earlier, dict):
+            earlier.setdefault("invocations", []).append(params)
+            record = earlier
+    with open(path, "w") as f:
+        json.dump(record, f, indent=2)
+
+def _record_outgroup(base_dir, outgroup_name):
+    """Name the outgroup in run_parameters.json, for a run that includes step 2 and so settles which
+    genome it is. One chosen by ANI is not yet known when write_run_parameters runs."""
+    path = Path(base_dir) / "run_parameters.json"
+    record = json.loads(path.read_text())
+    # At the top, where steps/interactive_tree.py reads it, and in this run's own entry if it is a resume.
+    for entry in (record, *record.get("invocations", [])[-1:]):
+        entry["outgroup"] = outgroup_name or None
+    with open(path, "w") as f:
+        json.dump(record, f, indent=2)
 
 def run_pipeline_for_species(species_name, outgroup_name, args):
     """Run the full pipeline for one species/outgroup pair."""
@@ -1067,7 +1107,7 @@ def run_pipeline_for_species(species_name, outgroup_name, args):
 
     core_alignment_path = None
     outgroup_fasta_path = None
-    write_run_parameters(base_dir, species_name, outgroup_name, args)
+    started = datetime.now().isoformat(timespec="seconds")
 
     # --- Step 1: Download ---
     if args.start_step <= 1:
@@ -1075,6 +1115,9 @@ def run_pipeline_for_species(species_name, outgroup_name, args):
             print("Error: NCBI 'datasets' CLI tool not found. Run `conda activate ecotype` first (see README).", file=sys.stderr)
             sys.exit(1)
         process_species_genome(species_name, oversampled_size(args.sample_size, args.oversample), str(input_dir), args.seed)
+    # Once the genomes are here, not before: a rerun that cannot download its sample has exited above and
+    # leaves the earlier run's record with the earlier run's results.
+    write_run_parameters(base_dir, species_name, outgroup_name, args, started)
     if _stopped_after(1, args.stop_step):
         return
 
@@ -1101,9 +1144,13 @@ def run_pipeline_for_species(species_name, outgroup_name, args):
             print(f"Chosen outgroup: {og_org} ({outgroup_name}); max ANI to the ingroup "
                   f"{selection['chosen_max_ani']} < ingroup minimum {selection['ingroup_min_ani']}")
 
-    if not outgroup_name:
+    if not outgroup_name and args.start_step <= 2:
         # A record left by an earlier run in this species folder would name a genome this run lacks.
+        # Only when this run annotates: a later start reuses the earlier run's genomes, its outgroup among them.
         (base_dir / OUTGROUP_INFO).unlink(missing_ok=True)
+    if args.start_step <= 2:
+        # Likewise run_parameters.json, which was written before an automatically chosen outgroup was known.
+        _record_outgroup(base_dir, outgroup_name)
 
     # --- Outgroup Download (only needed when it will be annotated in Step 2) ---
     if outgroup_name and args.start_step <= 2:
