@@ -1,13 +1,56 @@
 """Run from the repo root: python -m unittest steps.test_pipeline"""
 import contextlib
 import io
+import json
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
 
 import pipeline
+
+ALPHA = ["GCA_000000001.1", "GCA_000000002.1", "GCA_000000003.1"]
+BETA = ["GCA_900000001.1", "GCA_900000002.1"]
+
+
+class FakeTools:
+    """Stands in for the external programs behind subprocess.run, so that none of them is started.
+
+    `datasets summary` lists the assemblies given here for a taxon, and `datasets download` writes a zip
+    laid out like NCBI's for the accessions it is asked for. Every other program is "not installed".
+    """
+
+    def __init__(self, assemblies):
+        self.assemblies = assemblies  # {taxon: [accession, ...]}
+        self.corrupt = set()          # accessions whose genome is damaged inside the zip
+
+    def __call__(self, cmd, check=False, **kwargs):
+        cmd = [str(part) for part in cmd]
+        if cmd[0] != "datasets":
+            raise FileNotFoundError(cmd[0])
+        code, out, err = self.summary(cmd) if cmd[1] == "summary" else self.download(cmd)
+        if check and code:
+            raise subprocess.CalledProcessError(code, cmd, output=out, stderr=err)
+        return subprocess.CompletedProcess(cmd, code, out, err)
+
+    def summary(self, cmd):
+        accessions = self.assemblies.get(cmd[cmd.index("taxon") + 1], [])
+        return 0, "".join(json.dumps({"accession": a}) + "\n" for a in accessions), ""
+
+    def download(self, cmd):
+        zip_path = Path(cmd[cmd.index("--filename") + 1])
+        with zipfile.ZipFile(zip_path, "w") as archive:
+            for accession in Path(cmd[cmd.index("--inputfile") + 1]).read_text().split():
+                archive.writestr(f"ncbi_dataset/data/{accession}/{accession}_ASM1v1_genomic.fna",
+                                 f">{accession}\nACGT\n")
+        for accession in self.corrupt:  # one changed base, so the genome no longer matches its checksum
+            zip_path.write_bytes(zip_path.read_bytes().replace(f">{accession}\nACGT".encode(),
+                                                               f">{accession}\nACGA".encode(), 1))
+        return 0, "", ""
 
 
 def run_main(*argv):
@@ -55,6 +98,50 @@ class CsvBatchTest(unittest.TestCase):
         code, out = self.batch("--setup-only")
         self.assertIn("Succeeded: 2, Failed: 0", out)
         self.assertEqual(code, 0)
+
+
+class DownloadScratchTest(unittest.TestCase):
+    """Step 1 unpacks NCBI's zip where no other run, finished or not, can leave or find genomes."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.work = Path(tmp.name) / "work"
+        # The window starts pipeline.py in the repository folder whatever the working directory is,
+        # so every species used to be unpacked in that one folder.
+        self.launch_dir = Path(tmp.name) / "launch_dir"
+        self.launch_dir.mkdir()
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.launch_dir)
+        self.tools = FakeTools({"Fake alpha": ALPHA, "Fake beta": BETA})
+        patcher = mock.patch.object(subprocess, "run", self.tools)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def download(self, species):
+        """Real step 1 for one species; returns the genome files its input/ then holds."""
+        input_dir = self.work / species.replace(" ", "_") / "input"
+        with contextlib.redirect_stdout(io.StringIO()):
+            pipeline.process_species_genome(species, 10, str(input_dir))
+        return sorted(path.name for path in input_dir.iterdir())
+
+    def test_a_leftover_in_the_launch_folder_is_not_taken_as_this_species(self):
+        # What a run killed during extraction used to leave behind.
+        leftover = self.launch_dir / "temp_ext" / "ncbi_dataset" / "data" / ALPHA[0] / f"{ALPHA[0]}_ASM1v1_genomic.fna"
+        leftover.parent.mkdir(parents=True)
+        leftover.write_text(f">{ALPHA[0]}\nACGT\n")
+        self.assertEqual(self.download("Fake beta"), [f"{a}.fna" for a in BETA])
+        self.assertTrue(leftover.exists())
+        self.assertEqual(os.listdir(self.launch_dir), ["temp_ext"])  # and no zip beside it
+
+    def test_a_failed_extraction_leaves_nothing_for_the_next_species(self):
+        self.tools.corrupt = {ALPHA[2]}  # extraction stops at the damaged genome, after the first two
+        with self.assertRaises(zipfile.BadZipFile):
+            self.download("Fake alpha")
+        self.assertEqual(self.download("Fake beta"), [f"{a}.fna" for a in BETA])
+        self.assertEqual(os.listdir(self.launch_dir), [])
+        folders = [path.name for path in (self.work / "Fake_alpha").iterdir() if path.is_dir()]
+        self.assertEqual(folders, ["input"])  # the folder it unpacked in is gone
 
 
 if __name__ == "__main__":
