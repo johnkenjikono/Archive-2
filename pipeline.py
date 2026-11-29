@@ -487,6 +487,31 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
     # Written by step 4d, so its presence says the alignment behind the cached trees was masked.
     masking_csv = os.path.join(ecosim_out_dir, "recombination_masking.csv")
 
+    # A run that finishes deletes pipeline_temp_<name>/ and, unless kept, the rarefaction FASTAs. Check that
+    # what this start step reads is still there before step 7 or 8 deletes the earlier run's results.
+    def gone(path):
+        return not (os.path.exists(path) and os.path.getsize(path) > 0)
+    missing = None
+    if 5 <= start_step <= 7 and gone(sorted_fasta):
+        missing = (f"the sorted alignment {sorted_fasta} is missing (a run that finishes deletes "
+                   f"pipeline_temp_{species_name}/). Start at step 4.")
+    elif start_step == 6 and gone(unrooted_tree):
+        missing = f"the unrooted tree {unrooted_tree} is missing. Start at step 4 or 5."
+    elif start_step == 7 and gone(rerooted_tree):
+        missing = f"the rooted tree {rerooted_tree} is missing. Start at step 6 or earlier."
+    elif start_step == 7 and not shared_tree and full_core and gone(unrooted_tree):
+        missing = (f"the unrooted tree {unrooted_tree} is missing (with per-replicate trees it is also the "
+                   "full core genome's tree). Start at step 4 or 5.")
+    elif start_step == 8 and not any(Path(rarefaction_out_dir).glob("*.fasta")):
+        missing = (f"there are no rarefaction FASTAs in {rarefaction_out_dir} (they are deleted once EcoSim has "
+                   "finished, unless you --keep rarefaction). Start at step 4, or at step 9 to parse the "
+                   "existing results again.")
+    elif start_step == 8 and shared_tree and gone(rerooted_tree):
+        missing = f"the rooted tree {rerooted_tree} is missing. Start at step 6 or earlier."
+    if missing:
+        print(f"Error: cannot start at step {start_step}: {missing}", file=sys.stderr)
+        sys.exit(1)
+
     # --- Step 4: Move largest numeric outgroup to top ---
     if start_step <= 4:
         print(f"--- 4. Placing outgroup at the top ---")
@@ -594,8 +619,6 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
         print(f"\n--- 7. Creating Rarefaction FASTAs ---")
         # Replicates from an earlier run with other settings would otherwise be run through EcoSim too.
         _cleanup(rarefaction_out_dir, "previous rarefaction FASTAs")
-        for stale_xml in glob.glob(os.path.join(ecosim_out_dir, "*_results.xml")):
-            os.remove(stale_xml)
         old_manifest = Path(rarefaction_genes_path).read_text() if os.path.exists(rarefaction_genes_path) else None
         create_rarefaction_fastas(
             input_fasta=sorted_fasta,
@@ -607,6 +630,9 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
             each_gene=each_gene,
             include_full=full_core,
         )
+        # Only now that the new FASTAs are written: a step 7 that fails leaves the earlier results in place.
+        for stale_xml in glob.glob(os.path.join(ecosim_out_dir, "*_results.xml")):
+            os.remove(stale_xml)
     if start_step <= 7 and shared_tree:
         # The lab's Rare.sh protocol: EcoSim runs every draw against the one full core-genome tree.
         # EcoSim bins sequences on the tree it is given, so the draws then differ only in length;
