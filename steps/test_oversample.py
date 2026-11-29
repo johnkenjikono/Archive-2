@@ -1,13 +1,16 @@
 """Run from the repo root: python -m unittest steps.test_oversample"""
 import csv
 import os
+import shutil
 import stat
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
+import pipeline
 from pipeline import oversampled_size, run_tree_pipeline
 from steps.dedup_clones import trim_representatives
 
@@ -231,6 +234,57 @@ fi
 
     def test_no_dedup_requests_only_the_sample_size(self):
         self.assertEqual(self.downloaded_count("--no-dedup"), 200)
+
+
+class PanarooOutputTest(unittest.TestCase):
+    """main() from step 3 with Panaroo faked: what a run saves in pangenome/."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.work = Path(tmp.name)
+        self.species = self.work / "Test_species"
+
+    def main(self, *flags, panaroo):
+        """panaroo: {file name: text} that the fake Panaroo leaves in output_roary/results."""
+        def fake_panaroo(gff_files, roary_dir, threads, error_log=None):
+            shutil.rmtree(roary_dir / "results", ignore_errors=True)  # as run_panaroo does
+            (roary_dir / "results").mkdir(parents=True)
+            for name, text in panaroo.items():
+                (roary_dir / "results" / name).write_text(text)
+
+        gff = self.species / "intermediate_bakta" / "g1" / "g1.gff3"  # what steps 1-2 of this run left
+        gff.parent.mkdir(parents=True, exist_ok=True)
+        gff.write_text("")
+        argv = ["pipeline.py", "--species", "Test species", "--workdir", str(self.work), "--start-step", "3",
+                "--no-auto-outgroup", "--outgroup-id", "outgroup", *flags]
+        with mock.patch.object(sys, "argv", argv), \
+                mock.patch.object(pipeline, "run_panaroo", side_effect=fake_panaroo), \
+                mock.patch.object(pipeline, "collect_provenance", return_value={}):  # no version probes
+            pipeline.main()
+
+    @staticmethod
+    def results(tag):
+        return {"core_gene_alignment.aln": f">outgroup\nAAAA\n>{tag}\nCCCC\n", "core_alignment_header.embl": tag,
+                "gene_presence_absence.csv": f"Gene,outgroup,{tag}\n", "summary_statistics.txt": tag}
+
+    def saved(self):
+        return sorted(p.name for p in (self.species / "pangenome").iterdir())
+
+    def test_step_3_removes_the_alignment_an_earlier_run_saved(self):
+        self.main("--stop-step", "3", "--keep", "core_alignment", panaroo=self.results("first"))
+        self.assertIn("core_gene_alignment.aln", self.saved())
+        # Other genomes, and this run does not keep its alignment: a later --start-step 4 falls back
+        # to pangenome/, where it would find the first run's beside this run's gene table.
+        self.main("--stop-step", "3", panaroo=self.results("second"))
+        self.assertEqual(self.saved(), ["gene_presence_absence.csv", "summary_statistics.txt"])
+        self.assertIn("second", (self.species / "pangenome" / "gene_presence_absence.csv").read_text())
+
+    def test_step_3_without_an_alignment_removes_the_one_an_earlier_run_saved(self):
+        self.main("--stop-step", "3", "--keep", "core_alignment", panaroo=self.results("first"))
+        # No core genes this time, so Panaroo writes no alignment and no header.
+        self.main("--stop-step", "3", "--keep", "core_alignment", panaroo={"summary_statistics.txt": "second"})
+        self.assertEqual(self.saved(), ["summary_statistics.txt"])
 
 
 if __name__ == "__main__":

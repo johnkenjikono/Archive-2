@@ -38,7 +38,8 @@ from steps.run_ecosim import run_ecosim_batch, _resolve_ecosim_jar
 from steps.parsing import (summarize_ecotypes_in_folder, write_membership_csv, compare_to_full_core,
                            parse_ecosim_xml, write_tree_support, FULL_CORE_XML)
 from steps.dedup_clones import collapse_identical_sequences, trim_representatives, DEFAULT_CLONE_THRESHOLD
-from steps.recombination import mask_recombinant_regions, find_presence_absence, gubbins_command, GUBBINS_ENV
+from steps.recombination import (mask_recombinant_regions, find_presence_absence, gubbins_command, GUBBINS_ENV,
+                                 _sha256)
 from steps.visualize_ecotypes import plot_folder
 from steps.outputs import KEEP_ITEMS, DEFAULT_KEEP, resolve_keep
 from steps.niche_metadata import run_niche_analysis, NICHE_TABLES
@@ -557,6 +558,13 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
     # --- Step 5: Run FastTree ---
     if start_step <= 5:
         _drop_stale_trees(sorted_fasta, [unrooted_tree], "full-alignment tree", cap=tree_cap)
+        # The same leaf names can carry other sequences (another outgroup genome, a re-run Panaroo), so a
+        # cached tree is reused only for the sorted FASTA it was built from, as run_gubbins reuses its results.
+        tree_stamp = f"{unrooted_tree}.sha256"
+        checksum = _sha256(sorted_fasta)
+        if not (os.path.exists(tree_stamp) and Path(tree_stamp).read_text().strip() == checksum):
+            for cached in (unrooted_tree, temp_rare_trees, rarefaction_tree_dir):
+                _cleanup(cached, "cached tree(s) not recorded as built on this sorted FASTA")
         if os.path.exists(unrooted_tree) and os.path.getsize(unrooted_tree) > 0:
             print(f"\n--- Skipping Step 5: Existing tree found for {species_name} ---")
         else:
@@ -567,6 +575,7 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
             if not os.path.exists(unrooted_tree) or os.path.getsize(unrooted_tree) == 0:
                 print("FastTree failed to produce an output tree. Exiting pipeline.")
                 sys.exit(1)
+            Path(tree_stamp).write_text(checksum + "\n")
         shutil.copy2(unrooted_tree, support_tree)
     else:
         print("\n--- Skipping Step 5: Using existing unrooted tree ---")
@@ -1156,6 +1165,10 @@ def run_pipeline_for_species(species_name, outgroup_name, args):
 
         run_panaroo(gff_files, roary_dir, args.threads, error_log)
         core_alignment_path = roary_dir / "results" / "core_gene_alignment.aln"
+        # What an earlier Panaroo run saved is not this run's: a later --start-step 4 falls back to
+        # pangenome/ and would find that run's alignment there, beside this run's gene tables.
+        for name in PANGENOME_FILES + CORE_ALIGNMENT_FILES:
+            (pangenome_dir / name).unlink(missing_ok=True)
         save_pangenome_outputs(roary_dir / "results", pangenome_dir, args.keep)
         write_core_gene_counts(roary_dir / "results", pangenome_dir)
         # Keep annotations when Panaroo finds no core genes, so a rerun needn't redo Bakta.

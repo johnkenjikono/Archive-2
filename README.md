@@ -542,7 +542,7 @@ Each species gets its own folder, `<workdir>/<Species_name>/`. Intermediates are
 | `tree_plots` | **kept** | `ecotype_plots/*.png` + iTOL color files |
 | `pie_charts` | **kept** | `ecotype_plots/*_pie.png` |
 
-`ecotype_summary.csv`, `clone_groups.csv` and `rarefaction_genes.csv` are always kept, and `pipeline_temp_<alignment>/` (sorted FASTA, unrooted tree) is always deleted at the end. Every run also writes `run_parameters.json` with its settings and the kept/discarded items.
+`ecotype_summary.csv`, `clone_groups.csv` and `rarefaction_genes.csv` are always kept. `pipeline_temp_<alignment>/` (sorted FASTA, unrooted tree) is deleted when a run finishes step 10; a run that stops earlier or fails keeps it so it can be resumed, and the tree in it is reused only while the sorted FASTA is unchanged. Every run also writes `run_parameters.json` with its settings and the kept/discarded items.
 
 ```bash
 python pipeline.py --species "Bacillus subtilis" --db bakta_db/db --keep core_alignment   # defaults + the alignment

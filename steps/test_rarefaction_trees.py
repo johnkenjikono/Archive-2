@@ -29,6 +29,60 @@ def fake_reroot(fasta, unrooted, rooted, outgroup_name=None):
     return True
 
 
+def star_tree(seqs):
+    return "(" + ",".join(f"{name}:{seq.count('A')}" for name, seq in seqs.items()) + ");\n"
+
+
+def sequence_trees(final_folder, tree_folder, **_):
+    """Stands in for VeryFastTree: a star tree per FASTA whose branch lengths come from the sequences."""
+    Path(tree_folder).mkdir(parents=True, exist_ok=True)
+    for fasta in Path(final_folder).glob("*.fasta"):
+        seqs = dict(record.split() for record in fasta.read_text().split(">")[1:])
+        (Path(tree_folder) / f"{fasta.stem}_tree.nwk").write_text(star_tree(seqs))
+
+
+class TreeCacheTest(unittest.TestCase):
+    """Step 5 reuses a cached tree only for the sorted FASTA it was built from."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+        results = self.base / "output_roary" / "results"
+        results.mkdir(parents=True)
+        self.alignment = results / "core_gene_alignment.aln"
+        (results / "core_alignment_header.embl").write_text("")
+        self.draw_trees = [self.base / "pipeline_temp_core_gene_alignment" / "rarefaction_trees_unrooted",
+                           self.base / "rarefaction_trees_core_gene_alignment"]
+
+    def run_to_step_5(self, seqs):
+        """Steps 4-5 on seqs. Returns how many times the tree builder ran and the tree step 5 saved."""
+        self.alignment.write_text("".join(f">{n}\n{s}\n" for n, s in seqs.items()))
+        with mock.patch.object(pipeline, "make_trees_batch", side_effect=sequence_trees) as make_trees:
+            run_tree_pipeline(str(self.alignment), 4, "outgroup", str(self.base), threads=1, stop_step=5)
+        saved = self.base / "ecosim_output_core_gene_alignment" / "full_core_tree_support.nwk"
+        return make_trees.call_count, saved.read_text()
+
+    def test_same_names_with_other_sequences_rebuild_the_tree(self):
+        first = {"outgroup": "TTTTTTTT", "a": "ACGTACGT", "b": "AAGTACGT", "c": "ACCTACGT"}
+        # Another outgroup genome is still named outgroup, so the leaf names say nothing.
+        second = {**first, "outgroup": "TTTTAAAA"}
+        self.assertEqual(self.run_to_step_5(first), (1, star_tree(first)))
+        for folder in self.draw_trees:  # per-draw trees an earlier --per-replicate-trees run built on first
+            folder.mkdir()
+            (folder / "sim_species_g1_t1_tree.nwk").write_text(star_tree(first))
+        self.assertEqual(self.run_to_step_5(second), (1, star_tree(second)))
+        self.assertEqual([folder for folder in self.draw_trees if folder.exists()], [])
+
+    def test_the_same_sequences_keep_the_cached_trees(self):
+        seqs = {"outgroup": "TTTTTTTT", "a": "ACGTACGT", "b": "AAGTACGT", "c": "ACCTACGT"}
+        self.run_to_step_5(seqs)
+        for folder in self.draw_trees:
+            folder.mkdir()
+        self.assertEqual(self.run_to_step_5(seqs), (0, star_tree(seqs)))
+        self.assertEqual([folder for folder in self.draw_trees if not folder.exists()], [])
+
+
 class RarefactionTreeModeTest(unittest.TestCase):
     """Steps 7-8 with tree building and EcoSim mocked out."""
 
