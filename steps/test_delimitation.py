@@ -161,6 +161,60 @@ class NicheTest(unittest.TestCase):
                 self.assertEqual(len(list(csv.DictReader(f))), 6)
 
 
+NICHE_OUTPUTS = ("ecotype_niche_association.csv", "ecotype_x_host.csv", "ecotype_x_niche.csv", "ecotype_x_country.csv",
+                 "genome_metadata.csv", "method_niche_association.csv", "method_niche_crosstab.csv")
+
+
+class StaleNicheOutputTest(unittest.TestCase):
+    """A rerun in the same species folder must not leave an earlier run's niche tables beside its own ecotypes."""
+
+    GENOMES = [f"GCA_{i}.1" for i in range(6)]
+
+    @staticmethod
+    def fetcher(accessions):
+        return {a: {"isolation_source": "blood" if a < "GCA_3" else "soil"} for a in accessions}
+
+    @staticmethod
+    def labeler(species, keys):
+        return {k: ("human", dict(k)["isolation_source"]) for k in keys}
+
+    def first_run(self, run):
+        """EcoSim and TreeCluster both split blood (1) from soil (2); every niche file is written."""
+        ecosim, delim = run / "ecosim_output_x", run / "delimitation"
+        ecosim.mkdir()
+        delim.mkdir()
+        split = {a: "1" if i < 3 else "2" for i, a in enumerate(self.GENOMES)}
+        write_ecosim_membership(ecosim / "ecotype_membership.csv", split)
+        write_membership(delim / "treecluster_t0.01_membership.csv", "treecluster_t0.01", split)
+        found = find_memberships(run, ecosim)
+        run_niche_analysis(ecosim, "X x", labeler=self.labeler, fetcher=self.fetcher, memberships=found)
+        self.assertEqual([name for name in NICHE_OUTPUTS if not (ecosim / name).exists()], [])
+        return ecosim, found
+
+    def test_a_failed_rerun_leaves_no_earlier_niche_tables(self):
+        def no_key(species, keys):
+            raise RuntimeError("ANTHROPIC_API_KEY is not set")
+
+        with tempfile.TemporaryDirectory() as d:
+            ecosim, found = self.first_run(Path(d))
+            # The rerun demarcates one ecotype, then its labelling call fails.
+            write_ecosim_membership(ecosim / "ecotype_membership.csv", {a: "1" for a in self.GENOMES})
+            with self.assertRaises(RuntimeError):
+                run_niche_analysis(ecosim, "X x", labeler=no_key, fetcher=self.fetcher, memberships=found)
+            self.assertEqual([name for name in NICHE_OUTPUTS if (ecosim / name).exists()], [])
+
+    def test_a_rerun_without_other_methods_leaves_no_earlier_method_tables(self):
+        with tempfile.TemporaryDirectory() as d:
+            ecosim, _ = self.first_run(Path(d))
+            write_ecosim_membership(ecosim / "ecotype_membership.csv", {a: "1" for a in self.GENOMES})
+            run_niche_analysis(ecosim, "X x", labeler=self.labeler, fetcher=self.fetcher)
+            # Their 'ecosim' rows would still describe the first run's two ecotypes.
+            self.assertFalse((ecosim / "method_niche_association.csv").exists())
+            self.assertFalse((ecosim / "method_niche_crosstab.csv").exists())
+            with open(ecosim / "ecotype_niche_association.csv", newline="") as f:
+                self.assertEqual({r["variable"]: r["ecotypes"] for r in csv.DictReader(f)}["niche"], "1")
+
+
 class ToolTest(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp())

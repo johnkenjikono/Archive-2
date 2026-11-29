@@ -41,7 +41,7 @@ from steps.dedup_clones import collapse_identical_sequences, trim_representative
 from steps.recombination import mask_recombinant_regions, find_presence_absence, gubbins_command, GUBBINS_ENV
 from steps.visualize_ecotypes import plot_folder
 from steps.outputs import KEEP_ITEMS, DEFAULT_KEEP, resolve_keep
-from steps.niche_metadata import run_niche_analysis
+from steps.niche_metadata import run_niche_analysis, NICHE_TABLES
 from steps.dotenv import load_dotenv
 from steps.ani import run_fastani, summarize_ani
 from steps.papers import run_paper_lookup
@@ -694,6 +694,11 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
         print(f"\n--- 8. Running EcoSim ---")
         # Step 9 rewrites these only sometimes; an older run's copy would be plotted against the new XMLs.
         for name in ("rarefaction_comparison.csv", "rarefaction_by_gene_count.csv", "ecotype_support.csv"):
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(os.path.join(ecosim_out_dir, name))
+        # Only --niche rewrites its tables, and they describe the ecotypes this step replaces.
+        # genome_metadata.csv stays: its labels are per genome, and the interactive tree shows them.
+        for name in NICHE_TABLES:
             with contextlib.suppress(FileNotFoundError):
                 os.remove(os.path.join(ecosim_out_dir, name))
         if not (ECOSIM_JAR and os.path.exists(ECOSIM_JAR)):
