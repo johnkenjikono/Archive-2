@@ -1396,7 +1396,8 @@ def run_pipeline_for_species(species_name, outgroup_name, args):
             print("\n--- Gene content x ecotype association and ecotype-specific genes ---")
             try:
                 if run_gene_content(ecosim_dir, pangenome_dir / "gene_presence_absence.csv") is None:
-                    print("Skipped: needs the kept 'pangenome' output (gene_presence_absence.csv) and ecotype_membership.csv.")
+                    print("Skipped: needs the kept 'pangenome' output (gene_presence_absence.csv), ecotype_membership.csv "
+                          "and at least two ecotypes.")
             except Exception as exc:
                 print(f"Warning: gene content analysis failed: {exc}", file=sys.stderr)
 
