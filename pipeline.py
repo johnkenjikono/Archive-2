@@ -1604,4 +1604,7 @@ def main():
 
 if __name__ == "__main__":
     load_dotenv()
+    # Both were resolved at import, before .env was read: resolve them again so .env can set them.
+    ECOSIM_JAR = _resolve_ecosim_jar()
+    ECOSIM_DIR = os.environ.get("ECOSIM_DIR") or str(_default_ecosim_dir())
     main()

@@ -30,8 +30,10 @@ from math import sqrt
 from pathlib import Path
 
 try:
+    from steps.dotenv import load_dotenv
     from steps.parsing import FULL_CORE_XML
 except ImportError:  # run as a script: python steps/niche_metadata.py
+    from dotenv import load_dotenv
     from parsing import FULL_CORE_XML
 
 LLM_MODEL = "claude-opus-5"
@@ -274,6 +276,7 @@ def _self_test():
 
 
 if __name__ == "__main__":
+    load_dotenv()  # as pipeline.py does: the key may be in the repo's .env
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("ecosim_out_dir", nargs="?")
     parser.add_argument("species", nargs="?")

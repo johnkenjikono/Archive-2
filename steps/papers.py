@@ -31,8 +31,10 @@ from collections import defaultdict
 from pathlib import Path
 
 try:
+    from steps.dotenv import load_dotenv
     from steps.niche_metadata import load_membership
 except ImportError:  # run as a script: python steps/papers.py
+    from dotenv import load_dotenv
     from niche_metadata import load_membership
 
 EUTILS = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
@@ -41,14 +43,14 @@ BATCH = 200          # ids per E-utilities request
 LINK_BATCH = 40      # BioProjects per elink request: NCBI drops the connection on ~130 or more
 SUMMARY_CHUNK = 25   # papers per Claude request
 RETRIES = 5          # attempts per E-utilities request
-NCBI_API_KEY = os.environ.get("NCBI_API_KEY", "")
 
 
 def _eutils(tool, **params):
     """POST one E-utilities request (POST, so long id lists fit), retrying throttling (429), server errors
     and dropped connections with backoff. Sleeps to stay under NCBI's rate limit."""
-    if NCBI_API_KEY:
-        params["api_key"] = NCBI_API_KEY
+    api_key = os.environ.get("NCBI_API_KEY", "")  # read here, not at import: pipeline.py loads .env after its imports
+    if api_key:
+        params["api_key"] = api_key
     data = urllib.parse.urlencode(params, doseq=True).encode()
     for attempt in range(RETRIES):
         try:
@@ -62,7 +64,7 @@ def _eutils(tool, **params):
             if attempt == RETRIES - 1:
                 raise
         time.sleep(2 ** attempt)
-    time.sleep(0.12 if NCBI_API_KEY else 0.4)
+    time.sleep(0.12 if api_key else 0.4)
     return body
 
 
@@ -222,6 +224,7 @@ def run_paper_lookup(ecosim_out_dir, species, summarizer=summarize_with_claude):
 
 
 if __name__ == "__main__":
+    load_dotenv()  # as pipeline.py does: the keys may be in the repo's .env
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("ecosim_out_dir")
     parser.add_argument("species")
