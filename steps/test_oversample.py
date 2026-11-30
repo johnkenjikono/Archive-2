@@ -196,19 +196,20 @@ class TreeLimitTest(unittest.TestCase):
     HEADER = ("FT   feature         1..4\nFT                   /label=geneA.aln\n"
               "FT   feature         5..10\nFT                   /label=geneB.aln\n")
 
-    def run_steps(self, stop_step=7, dedup=True, seed=42):
-        """Real steps 4 to stop_step with the tree limit at 5; returns the folder they ran in."""
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        base = Path(tmp.name)
-        alignment = base / "core_gene_alignment.aln"
-        alignment.write_text("".join(f">{name}\n{seq}\n" for name, seq in self.SEQS.items()))
-        (base / "core_alignment_header.embl").write_text(self.HEADER)
+    def run_steps(self, stop_step=7, start_step=4, base=None, **settings):
+        """Real steps start_step to stop_step with the tree limit at 5, in a new folder or in the folder base
+        of an earlier call; returns that folder."""
+        if base is None:
+            tmp = tempfile.TemporaryDirectory()
+            self.addCleanup(tmp.cleanup)
+            base = Path(tmp.name)
+            (base / "core_gene_alignment.aln").write_text("".join(f">{name}\n{seq}\n" for name, seq in self.SEQS.items()))
+            (base / "core_alignment_header.embl").write_text(self.HEADER)
         with mock.patch.object(pipeline, "TREE_SEQ_CAP", 5), \
                 mock.patch.object(pipeline, "make_trees_batch", side_effect=first_rows_tree), \
-                contextlib.redirect_stdout(io.StringIO()):
-            run_tree_pipeline(str(alignment), 4, "outgroup", str(base), threads=1, dedup=dedup, stop_step=stop_step,
-                              gene_counts=[1], replicates=1, seed=seed)
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            run_tree_pipeline(str(base / "core_gene_alignment.aln"), start_step, "outgroup", str(base), threads=1,
+                              stop_step=stop_step, gene_counts=[1], replicates=1, **settings)
         return base
 
     def genomes_in(self, base):
@@ -247,6 +248,29 @@ class TreeLimitTest(unittest.TestCase):
         base = self.run_steps(stop_step=6)
         self.assertEqual(tree_leaves(base / "rerooted_trees" / "core_gene_alignment.nwk"),
                          sorted(set(self.SEQS) - {"GCA_000000009.1"}))
+
+    def test_a_resume_that_would_build_the_tree_on_part_of_an_uncut_set_is_refused(self):
+        # A run that stops at step 6 or earlier keeps every genome. Resumed at step 5 to go on to EcoSim, the
+        # tree builder took the first rows by name and the rest stayed in the FASTAs without a leaf.
+        base = self.run_steps(stop_step=4)
+        with self.assertRaises(SystemExit) as stopped:
+            self.run_steps(base=base, start_step=5)
+        self.assertEqual(stopped.exception.code, 1)
+        tree, fasta, representatives = self.genomes_in(self.run_steps(base=base))  # at step 4, as the stop says
+        self.assertEqual((len(tree), fasta, representatives), (5, tree, tree))
+
+    def test_per_draw_trees_on_part_of_an_uncut_set_are_refused_too(self):
+        base = self.run_steps(stop_step=6)
+        with self.assertRaises(SystemExit) as stopped:
+            self.run_steps(base=base, start_step=7, shared_tree=False)
+        self.assertEqual(stopped.exception.code, 1)
+
+    def test_a_resume_that_builds_no_tree_goes_on_with_every_genome(self):
+        # --stop-step 6, then --start-step 7 on the shared tree: the tree of every genome is already built,
+        # and the FASTAs and the clone map hold the same nine.
+        base = self.run_steps(stop_step=6)
+        tree, fasta, representatives = self.genomes_in(self.run_steps(base=base, start_step=7))
+        self.assertEqual((len(tree), fasta, representatives), (9, tree, tree))
 
 
 class CommandLineTest(unittest.TestCase):
