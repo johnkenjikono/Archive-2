@@ -24,14 +24,16 @@ RATE_LIMITED = "Error: [gateway] 429 Too Many Requests"
 class FakeTools:
     """Stands in for the external programs behind subprocess.run, so that none of them is started.
 
-    `datasets summary` lists the assemblies given here for a taxon, and `datasets download` writes a zip
-    laid out like NCBI's for the accessions it is asked for. `bakta` writes an empty .gff3 for its genome,
+    `datasets summary` lists the assemblies given here for a taxon (with --reference, its reference genome
+    if `references` names one), and `datasets download` writes a zip laid out like NCBI's for the accessions
+    it is asked for. `bakta` writes an empty .gff3 for its genome,
     and Panaroo (run through steps/panaroo_patched.py) writes a core alignment of two genes with one row
     per .gff3, no two rows alike, and the genes' coordinates beside it. Every other program is "not installed".
     """
 
     def __init__(self, assemblies=None):
         self.assemblies = assemblies or {}  # {taxon: [accession, ...]}
+        self.references = {}                # {taxon: the accession of its RefSeq reference genome}
         self.lookup_failures = []           # stderr of `datasets summary` calls that exit 1, one per call
         self.lookups = 0                    # `datasets summary` calls made
         self.corrupt = set()                # accessions whose genome is damaged inside the zip
@@ -78,8 +80,11 @@ class FakeTools:
         self.lookups += 1
         if self.lookup_failures:
             return 1, "", self.lookup_failures.pop(0)
-        accessions = self.assemblies.get(cmd[cmd.index("taxon") + 1], [])
-        return 0, "".join(json.dumps({"accession": a}) + "\n" for a in accessions), ""
+        taxon = cmd[cmd.index("taxon") + 1]
+        if "--reference" in cmd and taxon in self.references:
+            return 0, json.dumps({"accession": self.references[taxon], "organism": {"organism_name": taxon},
+                                  "assembly_info": {"refseq_category": "reference genome"}}) + "\n", ""
+        return 0, "".join(json.dumps({"accession": a}) + "\n" for a in self.assemblies.get(taxon, [])), ""
 
     def download(self, cmd):
         zip_path = Path(cmd[cmd.index("--filename") + 1])
@@ -450,6 +455,16 @@ class LookupFailureTest(unittest.TestCase):
         code, out = self.pipeline("--start-step", 9, "--stop-step", 9, "--no-auto-outgroup")
         self.assertIn("429 Too Many Requests", out)
         self.assertIn("Starting Tree Pipeline", out)
+
+    def test_a_resume_without_the_alignment_still_takes_the_type_strain_as_the_root(self):
+        # Steps 8 to 10 run without the alignment, which a finished run deletes. The reference genome cannot
+        # be looked for among its rows then, and opening it all the same ended the run in FileNotFoundError.
+        self.tools.references = {"Fake alpha": ALPHA[0]}
+        for step in (9, 10):
+            with self.subTest(start_step=step):
+                code, out = self.pipeline("--start-step", step, "--stop-step", step, "--no-auto-outgroup")
+                self.assertEqual(code, 0, out)
+                self.assertIn(f"using typestrain Fake alpha ({ALPHA[0]})", out)
 
     def test_a_failed_lookup_of_an_outgroup_species_is_reported(self):
         self.tools.lookup_failures = [RATE_LIMITED] * 10
