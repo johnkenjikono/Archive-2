@@ -477,6 +477,9 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
     final_rerooted_dir = os.path.join(base_dir, "rerooted_trees")
     rarefaction_out_dir = os.path.join(base_dir, f"rarefaction_fastas_{species_name}")
     rarefaction_tree_dir = os.path.join(base_dir, f"rarefaction_trees_{species_name}")
+    # Written by a step 8 that stopped on a failed run and so did not delete its inputs. A run that then
+    # starts at step 9, to go on without that run, deletes them in its place.
+    kept_for_rerun = os.path.join(rarefaction_out_dir, "kept_for_step_8.txt")
     if shared_tree is None:
         # Neither flag given: a new step 7 uses the shared tree, but a resume keeps the per-draw trees an
         # earlier run built (the old default) instead of deleting its finished EcoSim results.
@@ -753,6 +756,8 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
         # Figures are named after the XML they draw, so step 10 only overwrites those this run draws again.
         # Cleared here, not at step 10: a re-plot after --discard ecosim_xml has nothing to redraw them from.
         _cleanup(plots_out_dir, "plots from an earlier run")
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(kept_for_rerun)  # this step 8 says for itself whether it kept its inputs
         if not (ECOSIM_JAR and os.path.exists(ECOSIM_JAR)):
             print("EcoSim jar not found. Set ECOSIM_JAR: export ECOSIM_JAR=~/ecosim/ecosim.jar")
             sys.exit(1)  # keep rarefaction FASTAs + tree so the run can resume with --start-step 8
@@ -786,13 +791,9 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
         if not succeeded:
             print("EcoSim produced no results; keeping inputs for a rerun with --start-step 8.")
             sys.exit(1)
-        if failed:
-            # Going on would delete the inputs the failed runs need and summarise a partial set as the result.
-            print(f"EcoSim failed on {failed} of {succeeded + failed} run(s); keeping inputs for a rerun with "
-                  "--start-step 8, which repeats only the failed run(s).")
-            sys.exit(1)
         # Other delimitation methods on EcoSim's own inputs, run here before those inputs are cleaned up.
-        # The EcoSim results are already saved, so a failure only warns.
+        # The EcoSim results are already saved, so a failure only warns. Before the stop for a failed EcoSim
+        # run too: neither method reads EcoSim's results, and no later start step comes back to them.
         if gmyc:
             print("\n--- GMYC on the full core-genome tree ---")
             try:
@@ -813,6 +814,19 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
                         outgroup=_outgroup_leaf(rerooted_tree, outgroup_id), clone_map=clone_map_path)
             except Exception as exc:
                 print(f"Warning: MED failed: {exc}", file=sys.stderr)
+        if failed:
+            # Going on would delete the inputs the failed runs need and summarise a partial set as the result.
+            # A run can fail the same way every time (EcoSim throws an exception on some small trees), so the
+            # way on without it is named as well.
+            print(f"EcoSim failed on {failed} of {succeeded + failed} run(s). The inputs are kept: --start-step 8 "
+                  "repeats only the failed run(s). If a run fails the same way again, --start-step 9 goes on "
+                  "without it: it summarises the results that exist and then removes the kept inputs.")
+            if "rarefaction" not in keep:
+                Path(kept_for_rerun).write_text(
+                    f"EcoSim failed on {failed} of {succeeded + failed} run(s) in step 8, which therefore did "
+                    "not delete these inputs.\nA run started at step 8 repeats the failed run(s); a run started "
+                    "at step 9 goes on without them and deletes this folder.\n")
+            sys.exit(1)
         if "rarefaction" not in keep:
             _cleanup(rarefaction_out_dir, "rarefaction FASTAs")
             _cleanup(rarefaction_tree_dir, "rarefaction trees")
@@ -884,6 +898,18 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
                     sys.exit(1)
         else:
             print("No ecotypes found or error in parsing.")
+        if start_step == 9 and summary and os.path.exists(kept_for_rerun):
+            # Step 8 stopped on a failed run and kept its inputs for a rerun. This run has gone on without
+            # that run instead, so the clean-up step 8 would have done falls to it.
+            print("Step 8 had kept its inputs for a rerun; this run goes on without the EcoSim run(s) that "
+                  "did not finish.")
+            if "rarefaction" not in keep:
+                _cleanup(rarefaction_out_dir, "rarefaction FASTAs")
+                _cleanup(rarefaction_tree_dir, "rarefaction trees")
+            else:
+                os.remove(kept_for_rerun)  # kept on request from here on
+            if "rerooted_tree" not in keep:
+                _cleanup(rerooted_tree, "rerooted tree")
     if _stopped_after(9, stop_step):
         return
 
