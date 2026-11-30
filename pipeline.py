@@ -781,20 +781,6 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
     # --- Step 8: Run EcoSim ---
     if start_step <= 8:
         print(f"\n--- 8. Running EcoSim ---")
-        # Step 9 rewrites these only sometimes; an older run's copy would be plotted against the new XMLs.
-        for name in ("rarefaction_comparison.csv", "rarefaction_by_gene_count.csv", "ecotype_support.csv"):
-            with contextlib.suppress(FileNotFoundError):
-                os.remove(os.path.join(ecosim_out_dir, name))
-        # Only --niche rewrites its tables, and they describe the ecotypes this step replaces.
-        # genome_metadata.csv stays: its labels are per genome, and the interactive tree shows them.
-        for name in NICHE_TABLES:
-            with contextlib.suppress(FileNotFoundError):
-                os.remove(os.path.join(ecosim_out_dir, name))
-        # Figures are named after the XML they draw, so step 10 only overwrites those this run draws again.
-        # Cleared here, not at step 10: a re-plot after --discard ecosim_xml has nothing to redraw them from.
-        _cleanup(plots_out_dir, "plots from an earlier run")
-        with contextlib.suppress(FileNotFoundError):
-            os.remove(kept_for_rerun)  # this step 8 says for itself whether it kept its inputs
         if not (ECOSIM_JAR and os.path.exists(ECOSIM_JAR)):
             print("EcoSim jar not found. Set ECOSIM_JAR: export ECOSIM_JAR=~/ecosim/ecosim.jar")
             sys.exit(1)  # keep rarefaction FASTAs + tree so the run can resume with --start-step 8
@@ -812,6 +798,21 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
             print("Error: no per-draw rarefaction trees found. Start at step 7 to build them, or drop "
                   "--per-replicate-trees to run every draw against the full core-genome tree.", file=sys.stderr)
             sys.exit(1)
+        # Only now that EcoSim will run: a start refused above has replaced nothing, so it deletes nothing.
+        # Step 9 rewrites these only sometimes; an older run's copy would be plotted against the new XMLs.
+        for name in ("rarefaction_comparison.csv", "rarefaction_by_gene_count.csv", "ecotype_support.csv"):
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(os.path.join(ecosim_out_dir, name))
+        # Only --niche rewrites its tables, and they describe the ecotypes this step replaces.
+        # genome_metadata.csv stays: its labels are per genome, and the interactive tree shows them.
+        for name in NICHE_TABLES:
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(os.path.join(ecosim_out_dir, name))
+        # Figures are named after the XML they draw, so step 10 only overwrites those this run draws again.
+        # Cleared here, not at step 10: a re-plot after --discard ecosim_xml has nothing to redraw them from.
+        _cleanup(plots_out_dir, "plots from an earlier run")
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(kept_for_rerun)  # this step 8 says for itself whether it kept its inputs
         succeeded, failed = run_ecosim_batch(
             fasta_dir=rarefaction_out_dir,
             # With --shared-tree no tree folder is passed, so a stale per-draw tree is never used.
@@ -859,6 +860,11 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
             print(f"EcoSim failed on {failed} of {succeeded + failed} run(s). The inputs are kept: --start-step 8 "
                   "repeats only the failed run(s). If a run fails the same way again, --start-step 9 goes on "
                   "without it: it summarises the results that exist and then removes the kept inputs.")
+            if (os.path.exists(os.path.join(rarefaction_out_dir, f"{FULL_CORE_NAME}.fasta"))
+                    and not os.path.exists(os.path.join(ecosim_out_dir, FULL_CORE_XML))):
+                # Step 9 stops rather than present a replicate as the species' result (see there).
+                print("The full core genome run is among the failed ones, and step 9 does not go on without its "
+                      "result: repeat it with --start-step 8, or start at step 7 with --no-full-core.")
             no_tree = [] if shared_tree else _draws_without_a_tree(rarefaction_out_dir, rarefaction_tree_dir)
             if no_tree:
                 # With per-draw trees no tree is passed for such a draw to fall back on (see above).

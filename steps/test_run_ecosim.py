@@ -408,6 +408,37 @@ class Step8Test(unittest.TestCase):
         gmyc.assert_called_once()
         med.assert_called_once()
 
+    def test_the_stop_says_so_when_the_failed_run_is_the_full_core_genomes(self):
+        # "--start-step 9 goes on without it" does not hold for this run: step 9 stops without its result.
+        log = self.failed_step_8(fake_java(only("sim_species_g1_t1.fasta")))
+        self.assertIn("full core genome run is among the failed", log)
+
+    def test_the_stop_does_not_say_so_when_only_a_replicate_failed(self):
+        log = self.failed_step_8(fake_java(only("full_core_genome.fasta")))
+        self.assertNotIn("full core genome run is among the failed", log)
+
+    def test_a_start_that_is_refused_deletes_nothing_of_the_earlier_run(self):
+        # The earlier run's figures and its niche tables (which cost a Claude request to make again) went
+        # before the refusals, although a refused step 8 replaces no EcoSim result.
+        self.out.mkdir()
+        kept = [self.out / "ecotype_plots" / "full_core_genome_results.png", self.out / "ecotype_niche_association.csv",
+                self.out / "ecotype_support.csv"]
+        kept[0].parent.mkdir()
+        for path in kept:
+            path.write_text("from the earlier run")
+        refusals = {"no jar": dict(jar=self.base / "missing.jar"),
+                    "no per-draw trees": dict(shared_tree=False)}
+        for case, setting in refusals.items():
+            with self.subTest(case):
+                jar = setting.pop("jar", self.jar)
+                with mock.patch.object(pipeline, "ECOSIM_JAR", str(jar)), self.assertRaises(SystemExit), \
+                        contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    alignment = self.base / "output_roary" / "results" / "core_gene_alignment.aln"
+                    run_tree_pipeline(str(alignment), 8, "outgroup", str(self.base), threads=1, stop_step=8, **setting)
+                self.assertEqual([path.exists() for path in kept], [True, True, True])
+        self.run_step_8(fake_java())  # and a step 8 that does run EcoSim still clears them
+        self.assertEqual([path.exists() for path in kept], [False, False, False])
+
     def test_a_rerun_at_step_8_repeats_only_the_run_that_failed(self):
         with self.assertRaises(SystemExit):
             self.run_step_8(fake_java(only("sim_species_g1_t1.fasta")))
