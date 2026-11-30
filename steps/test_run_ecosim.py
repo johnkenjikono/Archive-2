@@ -160,14 +160,15 @@ class RunEcosimBatchTest(unittest.TestCase):
         self.out = self.base / "out"
         self.xml = self.out / "full_core_genome_results.xml"
 
-    def run_batch(self, java):
-        """Returns (what run_ecosim_batch returned, what it printed)."""
+    def run_batch(self, java, **trees):
+        """Returns (what run_ecosim_batch returned, what it printed). trees: tree_dir, for per-draw trees in
+        place of the one tree for every FASTA."""
         log = io.StringIO()
         with mock.patch.object(run_ecosim.shutil, "which", return_value="/usr/bin/java"), \
                 mock.patch.object(run_ecosim.subprocess, "run", side_effect=java), \
                 contextlib.redirect_stdout(log):
-            result = run_ecosim_batch(self.fastas, full_tree_path=self.tree, output_dir=self.out,
-                                      ecosim_jar=str(self.jar))
+            result = run_ecosim_batch(self.fastas, output_dir=self.out, ecosim_jar=str(self.jar),
+                                      **(trees or {"full_tree_path": self.tree}))
         return result, log.getvalue()
 
     def test_exit_0_without_a_result_file_is_a_failure(self):
@@ -203,6 +204,18 @@ class RunEcosimBatchTest(unittest.TestCase):
         (self.fastas / "sim_species_g1_t1.fasta").write_text(FASTA)
         counts, _ = self.run_batch(fake_java(only("sim_species_g1_t1.fasta")))
         self.assertEqual(counts, (1, 1))
+
+    def test_a_fasta_without_its_own_tree_is_a_failure_when_no_other_tree_is_given(self):
+        # --per-replicate-trees: one of two trees was not built, and step 8 passes no tree to fall back on.
+        (self.fastas / "sim_species_g1_t1.fasta").write_text(FASTA)
+        trees = self.base / "trees"
+        trees.mkdir()
+        (trees / "full_core_genome_tree.nwk").write_text(TREE)
+        java = fake_java()
+        counts, log = self.run_batch(java, tree_dir=trees)
+        self.assertEqual(counts, (1, 1))  # not (1, 0): the draw would vanish from the tally and the run go on
+        self.assertEqual(java.started, ["full_core_genome.fasta"])
+        self.assertIn("No tree found for sim_species_g1_t1.fasta", log)
 
     def test_a_run_that_saved_a_result_without_a_hill_climb_is_a_failure(self):
         counts, _ = self.run_batch(fake_java(lambda name: NO_HILLCLIMB))
