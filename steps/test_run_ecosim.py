@@ -12,6 +12,7 @@ from unittest import mock
 import pipeline
 from pipeline import run_tree_pipeline
 from steps import run_ecosim
+from steps.outputs import DEFAULT_KEEP
 from steps.run_ecosim import _finished_result, _jar_version, run_ecosim_batch
 
 FASTA = ">outgroup\nTTTTTTTTTT\n>a\nACGTACGTAC\n>b\nAAGTACGTAC\n>c\nACCTACGTAC\n"
@@ -291,13 +292,28 @@ class Step8Test(unittest.TestCase):
         self.jar = self.base / "ecosim.jar"
         self.jar.write_text("")
 
-    def run_step_8(self, java):
+    def run_step_8(self, java, **kwargs):
         # From step 8 on the alignment path only names the folders, so it need not exist.
         alignment = self.base / "output_roary" / "results" / "core_gene_alignment.aln"
         with mock.patch.object(pipeline, "ECOSIM_JAR", str(self.jar)), \
                 mock.patch.object(run_ecosim.shutil, "which", return_value="/usr/bin/java"), \
                 mock.patch.object(run_ecosim.subprocess, "run", side_effect=java):
-            run_tree_pipeline(str(alignment), 8, "outgroup", str(self.base), threads=1, stop_step=8)
+            run_tree_pipeline(str(alignment), 8, "outgroup", str(self.base), threads=1, stop_step=8, **kwargs)
+
+    def run_step_9(self, **kwargs):
+        """Step 9 alone, on whatever step 8 left; returns what it printed."""
+        alignment = self.base / "output_roary" / "results" / "core_gene_alignment.aln"
+        log = io.StringIO()
+        with contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
+            run_tree_pipeline(str(alignment), 9, "outgroup", str(self.base), threads=1, stop_step=9, **kwargs)
+        return log.getvalue()
+
+    def failed_step_8(self, java, **kwargs):
+        """A step 8 that stops on a failed run; returns what it printed."""
+        log = io.StringIO()
+        with contextlib.redirect_stdout(log), contextlib.redirect_stderr(log), self.assertRaises(SystemExit):
+            self.run_step_8(java, **kwargs)
+        return log.getvalue()
 
     def test_stops_and_keeps_the_inputs_when_ecosim_exits_0_without_results(self):
         with self.assertRaises(SystemExit) as stopped:
@@ -318,6 +334,60 @@ class Step8Test(unittest.TestCase):
         self.assertEqual(stopped.exception.code, 1)
         self.assertEqual(len(list(self.fastas.glob("*.fasta"))), 2)
         self.assertEqual([path.name for path in self.out.glob("*_results.xml")], ["sim_species_g1_t1_results.xml"])
+
+    def test_the_stop_names_step_9_as_the_way_on_when_a_run_keeps_failing(self):
+        # A run that fails the same way each time (EcoSim's exception on some small trees, a draw without a
+        # tree) made every --start-step 8 end in the same stop, and that was the only step the stop named.
+        java = fake_java(only("full_core_genome.fasta"))
+        self.assertIn("--start-step 9", self.failed_step_8(java))
+        self.assertIn("--start-step 9", self.failed_step_8(java))  # the rerun it advises first fails again
+        self.run_step_9()
+        self.assertTrue((self.out / "ecotype_summary.csv").exists())
+
+    def test_starting_at_step_9_after_the_stop_removes_the_inputs_step_8_kept(self):
+        # Step 8 deletes them once every run has a result. Kept for a rerun, they were never deleted.
+        self.failed_step_8(fake_java(only("full_core_genome.fasta")), keep=DEFAULT_KEEP - {"rerooted_tree"})
+        self.run_step_9(keep=DEFAULT_KEEP - {"rerooted_tree"})
+        self.assertFalse(self.fastas.exists())
+        self.assertFalse((self.base / "rerooted_trees" / "core_gene_alignment.nwk").exists())
+
+    def test_a_step_9_that_stops_leaves_the_inputs_for_the_rerun_it_asks_for(self):
+        # The full core genome's run is the one that failed, and step 7 had set it up: step 9 stops.
+        (self.out).mkdir()
+        (self.out / "rarefaction_genes.csv").write_text("file,gene_count,trial,genes\nfull_core_genome,2,,a;b\n")
+        self.failed_step_8(fake_java(only("sim_species_g1_t1.fasta")))
+        with self.assertRaises(SystemExit):
+            self.run_step_9()
+        self.assertEqual(len(list(self.fastas.glob("*.fasta"))), 2)
+
+    def test_a_replot_leaves_rarefaction_fastas_that_an_earlier_run_kept_on_request(self):
+        self.run_step_8(fake_java(), keep=DEFAULT_KEEP | {"rarefaction"})
+        self.run_step_9()
+        self.assertEqual(len(list(self.fastas.glob("*.fasta"))), 2)
+
+    def test_fastas_kept_on_request_stay_when_step_9_follows_a_failed_step_8(self):
+        self.failed_step_8(fake_java(only("full_core_genome.fasta")), keep=DEFAULT_KEEP | {"rarefaction"})
+        self.run_step_9()
+        self.assertEqual(len(list(self.fastas.glob("*.fasta"))), 2)
+
+    def test_a_step_8_that_succeeds_on_the_rerun_leaves_no_trace_of_the_stop(self):
+        self.failed_step_8(fake_java(only("full_core_genome.fasta")))
+        self.run_step_8(fake_java(), keep=DEFAULT_KEEP | {"rarefaction"})  # this time told to keep the FASTAs
+        self.run_step_9()
+        self.assertEqual(sorted(path.name for path in self.fastas.iterdir()),
+                         ["full_core_genome.fasta", "sim_species_g1_t1.fasta"])
+
+    def test_gmyc_and_med_run_although_an_ecosim_run_failed(self):
+        # Neither reads EcoSim's results, and both run in step 8 only: after the stop for a failed run no
+        # later start ever got to them.
+        sorted_fasta = (self.base / "pipeline_temp_core_gene_alignment" / "tree_rdy_fastas"
+                        / "core_gene_alignment_sorted.fasta")
+        sorted_fasta.parent.mkdir(parents=True)
+        sorted_fasta.write_text(FASTA)
+        with mock.patch.object(pipeline, "run_gmyc") as gmyc, mock.patch.object(pipeline, "run_med") as med:
+            self.failed_step_8(fake_java(only("full_core_genome.fasta")), gmyc=True, med=True)
+        gmyc.assert_called_once()
+        med.assert_called_once()
 
     def test_a_rerun_at_step_8_repeats_only_the_run_that_failed(self):
         with self.assertRaises(SystemExit):
