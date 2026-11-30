@@ -117,7 +117,8 @@ class CsvBatchTest(unittest.TestCase):
 
     def test_failed_rows_give_a_nonzero_exit_status(self):
         # Step 3 in an empty species folder stops at "No GFF3 files": a real failed row, without NCBI or Bakta.
-        code, out = self.batch("--start-step", 3)
+        # Step 3 only: a run through step 8 is refused before any row where EcoSim's helpers are not built.
+        code, out = self.batch("--start-step", 3, "--stop-step", 3)
         self.assertIn("Succeeded: 0, Failed: 2", out)
         self.assertEqual(code, 1)
 
