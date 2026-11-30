@@ -9,7 +9,7 @@ Batch:     modal run modal_app.py --csv-file species.csv         (one container 
 Results:   modal volume get ecotype-results Treponema_pallidum/ecosim_output_core_gene_alignment .
 Not here:  --niche and --adaptml (no Anthropic key reaches the container, so the run stops when it starts), the
            --papers summaries, and --gmyc, --fastbaps, --treecluster, --mptp, --poppunk, --popcogent (R and those
-           tools are not in the image, so each only prints a warning). See "On Modal" in the README.
+           tools are not in the image, so such a run stops when it starts too). See "On Modal" in the README.
 """
 import shlex
 import subprocess

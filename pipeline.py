@@ -29,7 +29,7 @@ from steps.download_outgroup import (download_ncbi_fasta, select_outgroup, find_
 from steps.move_largest_numeric import move_largest_numeric_to_top
 from steps.run_trees import make_trees_batch, write_error_log, find_fasttree_executable
 from steps.reroot_tree import reroot_tree_by_first_fasta, _resolve_outgroup_name
-from steps.gmyc import run_gmyc
+from steps.gmyc import run_gmyc, check_r
 from steps.adaptml import run_adaptml
 from steps.med import run_med
 from steps.gene_content import run_gene_content
@@ -48,7 +48,7 @@ from steps.ani import run_fastani, summarize_ani
 from steps.papers import run_paper_lookup
 from steps.interactive_tree import write_interactive_tree
 from steps.delimitation import (run_treecluster, run_mptp, run_fastbaps, run_poppunk, run_popcogent,
-                                treecluster_thresholds, find_memberships, clear_treecluster)
+                                treecluster_thresholds, find_memberships, clear_treecluster, POPCOGENT_VARIABLES)
 
 # Falls back to the bundled tools/ecosim.jar / tools/ dir (where bin/ lives) when env vars are unset.
 ECOSIM_JAR = _resolve_ecosim_jar()
@@ -1583,6 +1583,30 @@ def _claude_unavailable():
         return None
     return "no Anthropic credential was found (set ANTHROPIC_API_KEY in the shell or in the repository's .env file)"
 
+def _delimitation_unavailable(args):
+    """Why the other delimitation methods this run asks for could not run, one reason per method; [] when
+    they all can. Each is asked the way its own step looks for its tool (steps/delimitation.py, steps/gmyc.py),
+    and only when that step is in the run."""
+    def in_run(step):
+        return args.start_step <= step <= args.stop_step
+
+    wanted = [(flag, program) for flag, on, step, program in (
+        ("--poppunk", args.poppunk, 2, "poppunk"),
+        ("--treecluster", args.treecluster is not None, 6, "TreeCluster.py"),
+        ("--mptp", args.mptp, 6, "mptp"),
+        ("--fastbaps", args.fastbaps, 6, "Rscript")) if on and in_run(step)]
+    problems = [f"{flag} needs {program}, which is not on PATH" for flag, program in wanted if not shutil.which(program)]
+    if args.popcogent and in_run(2):
+        unset = [name for name in POPCOGENT_VARIABLES if not os.environ.get(name)]
+        if unset:
+            problems.append(f"--popcogent needs {', '.join(unset)} set (see steps/delimitation.py)")
+    if args.gmyc and in_run(8):
+        try:
+            check_r()
+        except RuntimeError as exc:
+            problems.append(f"--gmyc needs R with ape and splits: {exc}")
+    return problems
+
 def main():
     parser = argparse.ArgumentParser(
         description="A complete end-to-end pipeline from downloading genomes to phylogenetic trees and EcoSim."
@@ -1742,6 +1766,13 @@ def main():
         if problem:
             # The BioProject and paper tables need no key, so --papers goes ahead without the summaries.
             print(f"Warning: --papers will write its tables without Claude's summaries: {problem}", file=sys.stderr)
+    # And for the other delimitation methods. A missing tool only warns at the step that runs it: after the
+    # annotation, and for PopPUNK and PopCOGenT just before the genomes they need are deleted.
+    if not args.setup_only:
+        problems = _delimitation_unavailable(args)
+        if problems:
+            parser.error("; ".join(problems) + ". Install what is missing or leave the option out "
+                         "(see All options in the README)")
     print(f"Keeping: {', '.join(sorted(args.keep)) or 'only ecotype_summary.csv'}")
 
     if args.csv_file:
