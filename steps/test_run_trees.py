@@ -3,13 +3,16 @@ Most tests use a stand-in tree builder and need nothing installed. Two build a t
 VeryFastTree/FastTree and skip when it is not installed."""
 import contextlib
 import io
+import os
 import random
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from Bio import Phylo
 
+from steps import run_trees
 from steps.run_trees import double_precision_route, find_fasttree_executable, make_trees_batch, tree_precision
 
 # Stands in for FastTree. Of the options make_trees_batch may pass, these are the ones FastTree and
@@ -29,10 +32,12 @@ echo "(a:0.1,b:0.1,c:0.1);"
 # The same program compiled in single precision, as a FastTree from bioconda is.
 SINGLE_ONLY = STAND_IN.replace("Double precision (No SSE3)", "SSE3")
 # Stands in for VeryFastTree: it also takes -threads and -double-precision, and writes down what it was given.
+# Asked for its help it names itself in the first line, which is how the pipeline knows a VeryFastTree.
 VERY = """#!/bin/sh
 echo "$@" > "$(dirname "$0")/options.txt"
 for option in "$@"; do
   case "$option" in
+    -help) echo "VeryFastTree 4.0.5 (OpenMP)"; exit 0 ;;
     -nt|-gtr|-gamma|-nosupport|-fastest|-threads|-double-precision) ;;
     -*) echo "Unknown or incorrect use of option $option" >&2; exit 1 ;;
   esac
@@ -118,6 +123,81 @@ def close_relatives(length=20000, seed=1):
     return alignment
 
 
+class BuilderSearchTest(unittest.TestCase):
+    """find_fasttree_executable looks on PATH, in the usual places and beside EcoSim's helpers. A run that
+    wants double precision takes the first builder that can do it, whatever stands before it."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.path = self.tmp / "on_path"
+        self.path.mkdir()
+        self.beside_ecosim = self.tmp / "ecosim" / "bin" / "fasttree"
+        self.beside_ecosim.parent.mkdir(parents=True)
+        for patch in (mock.patch.dict(os.environ, {"PATH": str(self.path)}),
+                      mock.patch.object(run_trees, "KNOWN_LOCATIONS", []),
+                      mock.patch.object(run_trees, "bundled_builders", lambda: [str(self.beside_ecosim)])):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def install(self, where, script):
+        where.write_text(script)
+        where.chmod(0o755)
+        return str(where)
+
+    def test_a_single_precision_fasttree_is_passed_over_for_a_builder_further_down_the_path(self):
+        single = self.install(self.path / "fasttree", SINGLE_ONLY)
+        double = self.install(self.path / "FastTreeMP", STAND_IN)
+        self.assertEqual(find_fasttree_executable(double_precision=True), double)
+        self.assertEqual(find_fasttree_executable(double_precision=False), single)
+        self.assertEqual(find_fasttree_executable(), single)  # as before, for a caller that does not say
+
+    def test_the_builder_beside_ecosims_helpers_is_used_when_the_one_on_the_path_cannot(self):
+        self.install(self.path / "fasttree", SINGLE_ONLY)
+        beside = self.install(self.beside_ecosim, STAND_IN)
+        self.assertEqual(find_fasttree_executable(double_precision=True), beside)
+
+    def test_with_only_a_single_precision_builder_it_is_returned_for_the_caller_to_refuse(self):
+        single = self.install(self.path / "fasttree", SINGLE_ONLY)
+        self.assertEqual(find_fasttree_executable(double_precision=True), single)
+        self.assertIsNone(double_precision_route(single))
+
+    def test_a_builder_that_does_not_run_is_not_found(self):
+        self.beside_ecosim.write_text("a build for another platform\n")  # there, and not a program here
+        with self.assertRaises(FileNotFoundError):
+            find_fasttree_executable(double_precision=True)
+        with self.assertRaises(FileNotFoundError):
+            find_fasttree_executable()
+
+    def test_a_tree_is_built_with_the_builder_that_can_and_the_other_is_named(self):
+        single = self.install(self.path / "fasttree", SINGLE_ONLY)
+        self.install(self.beside_ecosim, STAND_IN)
+        (self.tmp / "fastas").mkdir()
+        (self.tmp / "fastas" / "toy.fasta").write_text(">a\nACGT\n>b\nACGA\n>c\nAGGA\n")
+        log = io.StringIO()
+        with contextlib.redirect_stdout(log):
+            make_trees_batch(final_folder=str(self.tmp / "fastas"), tree_folder=str(self.tmp / "trees"), threads=1)
+        tree = self.tmp / "trees" / "toy_tree.nwk"
+        self.assertTrue(tree.exists() and tree.stat().st_size > 0, log.getvalue())
+        self.assertIn(f"Passing over {single}", log.getvalue())
+        self.assertIn(f"Using tree builder: {self.beside_ecosim}", log.getvalue())
+
+
+class BundledBuildersTest(unittest.TestCase):
+    def test_ecosim_dir_comes_first_and_the_pipelines_own_builds_follow(self):
+        with mock.patch.dict(os.environ, {"ECOSIM_DIR": "/my/ecosim"}):
+            found = run_trees.bundled_builders()
+        self.assertEqual(found[0], os.path.join("/my/ecosim", "bin", "fasttree"))
+        self.assertEqual([os.path.basename(os.path.dirname(os.path.dirname(path))) for path in found[1:]],
+                         ["linux", "intel", "tools"])
+
+    def test_without_ecosim_dir_only_the_pipelines_own_builds_are_listed(self):
+        environment = {name: value for name, value in os.environ.items() if name != "ECOSIM_DIR"}
+        with mock.patch.dict(os.environ, environment, clear=True):
+            self.assertEqual(len(run_trees.bundled_builders()), 3)
+
+
 class DoublePrecisionTest(unittest.TestCase):
     """Trees are built in double precision unless make_trees_batch is told otherwise."""
 
@@ -145,6 +225,13 @@ class DoublePrecisionTest(unittest.TestCase):
         self.assertIn("-double-precision", options)
         self.assertTrue(tree.exists() and tree.stat().st_size > 0, self.log.getvalue())
         self.assertIn("double precision", self.log.getvalue())
+
+    def test_a_veryfasttree_is_known_by_what_it_says_and_not_by_its_file_name(self):
+        # The builder that ships in tools/bin is a VeryFastTree called fasttree.
+        tree, options = self.build("fasttree", VERY)
+        self.assertIn("-double-precision", options)
+        self.assertIn("-threads", options)
+        self.assertTrue(tree.exists() and tree.stat().st_size > 0, self.log.getvalue())
 
     def test_single_precision_has_to_be_asked_for(self):
         tree, options = self.build("VeryFastTree", VERY, double_precision=False)
@@ -177,7 +264,8 @@ class DoublePrecisionTest(unittest.TestCase):
         return builder
 
     def test_the_route_to_double_precision_depends_on_the_builder(self):
-        self.assertEqual(double_precision_route("/somewhere/VeryFastTree"), "flag")  # by its name: not run
+        self.assertEqual(double_precision_route(str(self.stand_in("fasttree", VERY))), "flag")
+        self.assertEqual(double_precision_route("/somewhere/VeryFastTree"), "flag")  # cannot be asked: by its name
         self.assertIsNone(double_precision_route(str(self.stand_in("FastTree", SINGLE_ONLY))))
         self.assertIsNone(double_precision_route("/nowhere/FastTree"))
 
