@@ -69,7 +69,9 @@ def write_interactive_tree(ecosim_out_dir, out_html=None):
     metadata = _rows(folder / "genome_metadata.csv", "accession")
     sources = _rows(folder / "genome_sources.csv", "accession")
     papers = _rows(folder / "papers.csv", "pmid")
-    support = _rows(folder / "ecotype_tree_support.csv", "ecotype")
+    # Step 9 writes ecotype_tree_support.csv for the full core result only; beside any other XML it is an
+    # earlier run's, numbered for that run's ecotypes.
+    support = _rows(folder / "ecotype_tree_support.csv", "ecotype") if xml_path.name == FULL_CORE_XML else {}
     # ecotype_support.csv may be left over from an earlier run whose ecotype numbers mean other strains:
     # trust a row only for the full core tree and only when its members are this ecotype's members.
     members_key = {str(eco["number"]): ";".join(eco["members"]) for eco in result["ecotypes"]}
@@ -171,15 +173,18 @@ def write_interactive_tree(ecosim_out_dir, out_html=None):
     source = "full core genome" if xml_path.name == FULL_CORE_XML else result["file"]
     n_genomes = genomes_of(t.name for t in tips)
     title = f"{species} · {n_genomes} genomes · {len(result['ecotypes'])} ecotypes ({source})"
-    # EcoSim only knows the outgroup as "outgroup"; the run parameters hold its real name.
-    root_name = params.get("outgroup")
+    # EcoSim only knows the downloaded outgroup as "outgroup"; the run parameters hold its real name. A result
+    # rooted on another leaf (--outgroup-id, a type strain) is named by that leaf, the rule the static plots
+    # follow (_downloaded_outgroup_label): after a resume that roots the tree elsewhere, the record still
+    # names the downloaded genome.
+    root_name = params.get("outgroup") if outgroup == "outgroup" else outgroup
     subtitle = f"Rooted with outgroup{f' {root_name}' if root_name else ''}; outgroup branch not drawn" if outgroup else ""
     data = {"title": title, "subtitle": subtitle, "gene_counts": gene_counts, "has_lengths": has_lengths,
             "nodes": nodes, "rows": rows, "tips": tip_info}
     page = (_TEMPLATE
             .replace("__TITLE__", html.escape(title))
             .replace("__SUBTITLE__", html.escape(subtitle))
-            .replace("__DATA__", json.dumps(data, ensure_ascii=False).replace("</", "<\\/")))
+            .replace("__DATA__", json.dumps(data, ensure_ascii=False).replace("<", "\\u003c")))
     out_html.parent.mkdir(parents=True, exist_ok=True)
     out_html.write_text(page)
     return out_html

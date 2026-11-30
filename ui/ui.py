@@ -152,7 +152,7 @@ class FormValues:
     local_folder: str = ""
     workdir: str = "."
     db: str = ""
-    threads: int = 12
+    threads: int = 8
     bakta_jobs: int | None = None
     start_step: int = 1
     stop_step: int = LAST_STEP
@@ -184,7 +184,7 @@ DELIMITATION = {
     "gmyc": "GMYC on the full core-genome tree (needs R with ape and splits)",
     "med": "Minimum Entropy Decomposition on the core alignment (needs step 4 in the run)",
     "adaptml": "AdaptML habitats and populations (after step 10; turns on the niche analysis)",
-    "treecluster": "TreeCluster on the rerooted tree (threshold 0.01)",
+    "treecluster": "TreeCluster on the rerooted tree (thresholds 0.001-0.03)",
     "mptp": "mPTP on the rerooted tree",
     "fastbaps": "fastbaps on the core alignment (needs R)",
     "poppunk": "PopPUNK on the genomes (step 2)",
@@ -296,6 +296,14 @@ def find_interactive_trees(root: Path) -> list[Path]:
     return sorted(root.glob(pattern)) + sorted(root.glob(f"*/{pattern}"))
 
 
+def failed_status(values: FormValues, step_text: str) -> str:
+    """Status line for a run that exited non-zero."""
+    if values.mode == "csv":
+        # pipeline.py exits non-zero when any row failed; step_text is only where the last row ended.
+        return "❌ Batch ended with errors — see the log"
+    return f"❌ Failed at {step_text}"
+
+
 def find_bakta_dbs(roots: list[Path] | None = None) -> list[str]:
     """Installed Bakta DB folders (`db` / `db-light` holding version.json) in the usual download spots."""
     if roots is None:
@@ -363,6 +371,10 @@ def validate_form(values: FormValues) -> list[str]:
 
     if values.stop_step < values.start_step:
         errors.append("The stop step must not come before the start step.")
+    # Panaroo runs cd-hit and MAFFT through unquoted shell commands; pipeline.py refuses such a run as well.
+    if values.start_step <= 3 <= values.stop_step and any(c.isspace() for c in values.workdir):
+        errors.append("The working directory has a space in its path, and Panaroo (step 3) fails there. "
+                      "Choose a folder whose full path has none.")
     # ponytail: CSV batches check this per species folder at run time instead.
     if values.ani and values.start_step > 2 and values.mode != "csv" \
             and not (results_dir(values) / "fastani.tsv").is_file():
@@ -946,7 +958,14 @@ def main() -> None:
                     self.tree_btn.configure(state="normal")
                 return
             self._log("Pipeline failed — see the messages above.")
-            self._finish(f"❌ Failed at {self._step_text}")
+            self._finish(failed_status(self._pending_values, self._step_text))
+            if self._pending_values.mode == "csv":
+                # A failed row fails the batch, but the rows that finished still have results to open.
+                out = results_dir(self._pending_values)
+                if find_ecotype_summaries(out):
+                    self.open_btn.configure(state="normal")
+                if find_interactive_trees(out):
+                    self.tree_btn.configure(state="normal")
 
         def _on_close(self) -> None:
             if self.runner.running:

@@ -5,8 +5,12 @@ One run:   modal run --detach modal_app.py --species "Treponema pallidum" --outg
            (--detach is required: the command returns at once and the run continues on Modal)
 Batch:     modal run --detach modal_app.py --csv-file species.csv --extra "--niche --papers --keep annotations,core_alignment"
            (one container per species, in parallel; returns at once, follow the runs on the Modal dashboard)
+All tools: add to --extra: --double-precision --ani --gene-content --gmyc --med --adaptml --treecluster --mptp
+           --fastbaps --poppunk   (all are in the image; a run that starts after step 2 or 6 cannot take them all)
 Results:   modal volume get ecotype-results-v2 Treponema_pallidum/ecosim_output_core_gene_alignment .
-Keys:      ANTHROPIC_API_KEY (--niche, --papers) and optionally NCBI_API_KEY are sent from the repo's .env.
+Keys:      ANTHROPIC_API_KEY (--niche, --adaptml, --papers) and optionally NCBI_API_KEY are sent from the repo's .env.
+Not here:  --popcogent. PopCOGenT needs a 2017 conda env, Mugsy and Infomap 0.18 built by hand, and aligns every
+           pair of genomes, which at 200 genomes does not fit in a container's 24 hours.
 """
 import os
 import shlex
@@ -36,6 +40,23 @@ image = (
     # layers above stay cached.
     .add_local_file(HERE / "environment-gubbins.yml", "/opt/environment-gubbins.yml", copy=True)
     .run_commands("conda env create -y -f /opt/environment-gubbins.yml", "conda clean -afy")
+    # The other delimitation tools, in their own envs as in the README (their pins do not solve with the
+    # ecotype env): --poppunk and --treecluster, then --mptp, then R for --fastbaps and --gmyc (ape, splits).
+    .run_commands(
+        'conda create -y -n delimitation -c conda-forge -c bioconda poppunk treecluster "setuptools<81"',
+        # mPTP is not on conda: built from its v0.2.5 source into /usr/local/bin.
+        "apt-get update && apt-get install -y autoconf automake libtool libgsl-dev flex bison"
+        " && git clone -q --depth 1 -b v0.2.5 https://github.com/Pas-Kapli/mptp.git /tmp/mptp && cd /tmp/mptp"
+        " && ./autogen.sh && ./configure && make && make install && rm -rf /tmp/mptp",
+        "conda create -y -n fastbaps -c conda-forge -c bioconda r-fastbaps r-ape",
+        "/opt/conda/envs/fastbaps/bin/Rscript -e 'install.packages(c(\"paran\", \"splits\"), "
+        "repos=c(\"http://R-Forge.R-project.org\", \"https://cloud.r-project.org\"))' "
+        "-e 'library(splits); library(fastbaps)'",  # the second -e fails the build if either is missing
+        "conda clean -afy",
+    )
+    # After the ecotype env's own bin, which `conda run -n ecotype` puts first.
+    .env({"PATH": "/opt/conda/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+                  ":/opt/conda/envs/delimitation/bin:/opt/conda/envs/fastbaps/bin"})
     # Only the code: local species result folders stay off the image.
     .add_local_file(HERE / "pipeline.py", "/repo/pipeline.py")
     .add_local_dir(HERE / "steps", "/repo/steps", ignore=["__pycache__"])

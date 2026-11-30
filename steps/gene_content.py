@@ -65,6 +65,12 @@ def run_gene_content(ecosim_out_dir, presence_absence_path):
     ecotype_of = {a: e for a, e in ecotype_of.items() if a in found}
     sizes = Counter(ecotype_of.values())
     print(f"Gene content on {xml_used}: {len(ecotype_of)} genomes, {len(sizes)} ecotypes, {len(genes)} genes")
+    if len(sizes) < 2:
+        # association() has no p-value to give, and every core gene would count as specific to the one ecotype.
+        print("Fewer than two ecotypes: no gene x ecotype association to test; skipping gene content analysis.")
+        for name in ("gene_ecotype_association.csv", "ecotype_unique_genes.csv"):
+            (out / name).unlink(missing_ok=True)  # an earlier run's tables are not about this run's ecotypes
+        return None
 
     rows, p_cache = [], {}
     for gene, annotation, present in genes:

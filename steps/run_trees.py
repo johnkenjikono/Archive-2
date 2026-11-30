@@ -100,7 +100,7 @@ def make_trees_batch(final_folder="tree_rdy_fastas", tree_folder="trees_final",
         print("Running in STABLE mode (recommended for large/diverse datasets)")
     else:
         # Faster but less stable flags
-        base_flags = ["-nt", "-speediest", "-gtr", "-nosupport"]
+        base_flags = ["-nt", "-fastest", "-gtr", "-nosupport"]
         print("Running in FAST mode (less stable)")
 
     threads = threads or os.cpu_count() or 1

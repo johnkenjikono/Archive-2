@@ -1,3 +1,4 @@
+import os
 import queue
 import sys
 import tempfile
@@ -9,6 +10,8 @@ from unittest import mock
 
 from ui import (
     DEFAULT_KEEP,
+    PIPELINE_PY,
+    REPO_ROOT,
     PipelineRunner,
     FormValues,
     build_command,
@@ -16,6 +19,7 @@ from ui import (
     filled_csv_path,
     copy_local_fastas,
     default_alignment_path,
+    failed_status,
     find_bakta_dbs,
     find_ecotype_summaries,
     find_interactive_trees,
@@ -77,6 +81,14 @@ class StepStatusTests(unittest.TestCase):
 
     def test_format_elapsed(self):
         self.assertEqual(format_elapsed(3725.9), "1:02:05")
+
+    def test_failed_status(self):
+        self.assertEqual(failed_status(FormValues(mode="species", species="X"), "Step 2 of 10 · Annotate (Bakta)"),
+                         "❌ Failed at Step 2 of 10 · Annotate (Bakta)")
+        # A batch exits non-zero when any row failed, and the step on screen is only where the last row ended.
+        status = failed_status(FormValues(mode="csv"), "Step 10 of 10 · Plot ecotypes")
+        self.assertIn("Batch", status)
+        self.assertNotIn("Step 10", status)
 
 
 class ProgressTests(unittest.TestCase):
@@ -162,6 +174,16 @@ class ValidateFormTests(unittest.TestCase):
         errors = validate_form(FormValues(mode="species", species="X", start_step=8, stop_step=6))
         self.assertIn("The stop step must not come before the start step.", errors)
         self.assertEqual(validate_form(FormValues(mode="species", species="X", start_step=8, stop_step=8)), [])
+
+    def test_workdir_with_a_space_is_refused_when_panaroo_will_run(self):
+        # Panaroo (step 3) fails under a path with a space, hours into the run; pipeline.py refuses it as well.
+        with tempfile.TemporaryDirectory() as tmp:
+            spaced = FormValues(mode="species", species="X", workdir="/data/my runs", db=tmp)
+            self.assertTrue(any("space" in error for error in validate_form(spaced)))
+            unspaced = FormValues(mode="species", species="X", workdir="/data/my_runs", db=tmp)
+            self.assertEqual(validate_form(unspaced), [])
+        later_steps = FormValues(mode="species", species="X", workdir="/data/my runs", start_step=8)
+        self.assertEqual(validate_form(later_steps), [])
 
     def test_ani_needs_step_2_or_an_existing_table(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -563,6 +585,36 @@ class PipelineRunnerTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertTrue(any("hello-ui" in line for line in lines))
         self.assertTrue(runner._proc.stdout.closed)
+
+    def test_batch_with_a_failed_row_does_not_report_success(self):
+        # The window shows "Finished" for exit code 0, so the real pipeline.py must not give 0 here.
+        # Step 3 in an empty species folder stops at "No GFF3 files" without NCBI or Bakta. Step 3 only:
+        # a run through step 8 is refused before any row where EcoSim's helpers are not built.
+        events: queue.Queue = queue.Queue()
+        runner = PipelineRunner()
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_path = Path(tmp) / "species.csv"
+            csv_path.write_text("Species Name,Genomes,Notes,Outgroup\nFake alpha,,,\n")
+            values = FormValues(mode="csv", csv_path=str(csv_path), workdir=tmp, threads=1, start_step=3,
+                                stop_step=3)
+            # An empty PATH folder: the run's tool-version probes find nothing to start.
+            with mock.patch.dict(os.environ, {"PATH": tmp}):
+                runner.start(build_command(values, sys.executable, PIPELINE_PY), REPO_ROOT, events)
+            lines = []
+            code = None
+            deadline = time.time() + 120
+            while time.time() < deadline:
+                try:
+                    kind, payload = events.get(timeout=0.2)
+                except queue.Empty:
+                    continue
+                if kind == "line":
+                    lines.append(payload)
+                elif kind == "done":
+                    code = payload
+                    break
+        self.assertTrue(any("Succeeded: 0, Failed: 1" in line for line in lines), lines[-5:])
+        self.assertEqual(code, 1)
 
     def test_stop_kills_long_process(self):
         events: queue.Queue = queue.Queue()

@@ -31,8 +31,10 @@ from collections import defaultdict
 from pathlib import Path
 
 try:
+    from steps.dotenv import load_dotenv
     from steps.niche_metadata import load_membership
 except ImportError:  # run as a script: python steps/papers.py
+    from dotenv import load_dotenv
     from niche_metadata import load_membership
 
 EUTILS = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
@@ -41,14 +43,14 @@ BATCH = 200          # ids per E-utilities request
 LINK_BATCH = 40      # BioProjects per elink request: NCBI drops the connection on ~130 or more
 SUMMARY_CHUNK = 25   # papers per Claude request
 RETRIES = 5          # attempts per E-utilities request
-NCBI_API_KEY = os.environ.get("NCBI_API_KEY", "")
 
 
 def _eutils(tool, **params):
     """POST one E-utilities request (POST, so long id lists fit), retrying throttling (429), server errors
     and dropped connections with backoff. Sleeps to stay under NCBI's rate limit."""
-    if NCBI_API_KEY:
-        params["api_key"] = NCBI_API_KEY
+    api_key = os.environ.get("NCBI_API_KEY", "")  # read here, not at import: pipeline.py loads .env after its imports
+    if api_key:
+        params["api_key"] = api_key
     data = urllib.parse.urlencode(params, doseq=True).encode()
     for attempt in range(RETRIES):
         try:
@@ -62,8 +64,30 @@ def _eutils(tool, **params):
             if attempt == RETRIES - 1:
                 raise
         time.sleep(2 ** attempt)
-    time.sleep(0.12 if NCBI_API_KEY else 0.4)
+    time.sleep(0.12 if api_key else 0.4)
     return body
+
+
+def _eutils_json(tool, read, **params):
+    """read(the JSON answer to one E-utilities request). NCBI can report a failed search backend as HTTP 200
+    with an ERROR entry where the result should be, so an answer read cannot use is asked for again with
+    backoff, like a server error."""
+    for attempt in range(RETRIES):
+        body = _eutils(tool, **params, retmode="json")
+        try:
+            return read(json.loads(body))
+        except (KeyError, TypeError, ValueError) as exc:  # no result in it, or (JSONDecodeError) not JSON at all
+            if attempt == RETRIES - 1:
+                raise RuntimeError(f"NCBI {tool} gave no result: {body[:300].decode(errors='replace')}") from exc
+        time.sleep(2 ** attempt)
+
+
+def _esearch_ids(answer):
+    """The uids an esearch answer lists; an answer that reports an error is not a result."""
+    result = answer["esearchresult"]
+    if "ERROR" in result:
+        raise ValueError(result["ERROR"])
+    return result["idlist"]
 
 
 def fetch_assembly_projects(accessions):
@@ -87,11 +111,10 @@ def fetch_bioproject_papers(bioprojects):
     bioprojects = sorted(bioprojects)
     for start in range(0, len(bioprojects), BATCH):
         chunk = bioprojects[start:start + BATCH]
-        uids = json.loads(_eutils("esearch", db="bioproject", term=" OR ".join(chunk),
-                                  retmax=len(chunk) * 2, retmode="json"))["esearchresult"]["idlist"]
+        uids = _eutils_json("esearch", _esearch_ids, db="bioproject", term=" OR ".join(chunk), retmax=len(chunk) * 2)
         if not uids:
             continue
-        summary = json.loads(_eutils("esummary", db="bioproject", id=",".join(uids), retmode="json"))["result"]
+        summary = _eutils_json("esummary", lambda answer: answer["result"], db="bioproject", id=",".join(uids))
         acc_of = {uid: summary[uid]["project_acc"] for uid in summary.get("uids", [])}
         # One id= per uid keeps a separate linkset per BioProject.
         pmids = {}
@@ -130,7 +153,8 @@ def fetch_pubmed(pmids):
 
 
 def summarize_with_claude(species, papers):
-    """{pmid: summary} - what each study did, from its title and abstract only."""
+    """{pmid: summary} - what each study did, from its title and abstract only. A request that fails ends
+    the summaries with a warning; those the requests before it returned are kept."""
     import anthropic  # only needed for this step
 
     print(f"Asking {LLM_MODEL} to summarise {len(papers)} paper(s)")
@@ -141,7 +165,7 @@ def summarize_with_claude(species, papers):
         chunk = pmids[start:start + SUMMARY_CHUNK]
         listing = "\n\n".join(f"PMID {p}\nTitle: {papers[p]['title']}\nAbstract: {papers[p]['abstract'] or '(none)'}"
                               for p in chunk)
-        response = client.beta.messages.create(
+        request = dict(
             model=LLM_MODEL,
             max_tokens=16000,
             betas=["server-side-fallback-2026-07-01"],
@@ -167,12 +191,17 @@ def summarize_with_claude(species, papers):
                 "abstract is missing, say what the title implies and that no abstract was available.\n\n" + listing
             )}],
         )
-        if response.stop_reason != "end_turn":
-            raise RuntimeError(f"Claude stopped early: {response.stop_reason}")
-        text = next(b.text for b in response.content if b.type == "text")
-        for item in json.loads(text)["summaries"]:
-            if item["pmid"] in chunk:
-                summaries[item["pmid"]] = item["summary"].strip()
+        try:
+            response = client.beta.messages.create(**request)
+            if response.stop_reason != "end_turn":
+                raise RuntimeError(f"Claude stopped early: {response.stop_reason}")
+            text = next(b.text for b in response.content if b.type == "text")
+            for item in json.loads(text)["summaries"]:
+                if item["pmid"] in chunk:
+                    summaries[item["pmid"]] = item["summary"].strip()
+        except Exception as exc:  # the summaries the requests before this one returned are still worth writing
+            print(f"Warning: paper summaries stopped after {len(summaries)} of {len(pmids)} paper(s): {exc}")
+            break
     return summaries
 
 
@@ -222,6 +251,7 @@ def run_paper_lookup(ecosim_out_dir, species, summarizer=summarize_with_claude):
 
 
 if __name__ == "__main__":
+    load_dotenv()  # as pipeline.py does: the keys may be in the repo's .env
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("ecosim_out_dir")
     parser.add_argument("species")

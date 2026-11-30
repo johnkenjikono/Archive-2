@@ -2,6 +2,11 @@ import sys
 import re
 from Bio.SeqIO.FastaIO import SimpleFastaParser
 
+try:
+    from steps.reroot_tree import _resolve_outgroup_name
+except ImportError:  # run as a script: python steps/move_largest_numeric.py
+    from reroot_tree import _resolve_outgroup_name
+
 def get_numeric_value(text):
     """
     Extracts all digits from a string and converts them to a single integer.
@@ -11,9 +16,6 @@ def get_numeric_value(text):
     if not digits:
         return -1
     return int(digits)
-
-def _normalize_record_id(text):
-    return text.strip().split()[0]
 
 
 def move_largest_numeric_to_top(input_fasta, output_fasta, target_id=None):
@@ -39,23 +41,25 @@ def move_largest_numeric_to_top(input_fasta, output_fasta, target_id=None):
 
     selected_record = None
     if target_id:
-        normalized_target = _normalize_record_id(target_id)
-        for record in records:
-            record_id = _normalize_record_id(record[0])
-            if record_id == normalized_target or normalized_target in record_id:
-                selected_record = record
-                break
-
-        if selected_record:
-            print(f"✅ Found target sequence to move to top: {selected_record[0]}")
+        # Matched the way steps 4b-6 match the root (GCA/GCF pairs, .fna/.fasta suffixes): EcoSim
+        # takes the first record as its outgroup, so it has to be the genome the tree is rooted on.
+        root = _resolve_outgroup_name(target_id, [r[0] for r in records])
+        selected_record = next((r for r in records if r[0] == root), None)
+        if selected_record is None:
+            # Step 6 cannot match this id either: stop here, not after the tree is built on another root.
+            print(f"❌ Outgroup '{target_id}' could not be matched to any sequence in the alignment.")
+            print(f"   Alignment contains {len(records)} sequences.")
+            return False
+        print(f"✅ Found target sequence to move to top: {selected_record[0]}")
 
     if selected_record is None:
         # Fall back to the record with the largest numeric value in its ID.
         selected_record = max(records, key=lambda r: get_numeric_value(r[0]))
         print(f"✅ Found sequence with largest numerical value: {selected_record[0]}")
 
-    # Put the selected record at the top by filtering it out from the others and prepending it.
-    other_records = [r for r in records if r[0] != selected_record[0]]
+    # Put the selected record at the top and the others in name order: Panaroo writes the rows in a
+    # different order on every run, and step 4b makes the first row of a clone group its representative.
+    other_records = sorted((r for r in records if r[0] != selected_record[0]), key=lambda r: r[0])
     final_records = [selected_record] + other_records
     
     print(f"Writing {len(final_records)} sequences to {output_fasta}...")

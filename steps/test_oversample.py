@@ -1,13 +1,20 @@
 """Run from the repo root: python -m unittest steps.test_oversample"""
+import contextlib
 import csv
+import io
 import os
+import shutil
 import stat
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
+from Bio import Phylo
+
+import pipeline
 from pipeline import oversampled_size, run_tree_pipeline
 from steps.dedup_clones import trim_representatives
 
@@ -139,6 +146,133 @@ class Step4Test(unittest.TestCase):
         self.assertEqual(sorted(kept), ["a", "b", "c", "outgroup"])
 
 
+class RowOrderTest(unittest.TestCase):
+    """Panaroo writes the alignment rows in a different order on each run (it iterates a Python set)."""
+
+    # g6 is a clone of g2 and g7 of g1: whichever row comes first becomes the group's representative.
+    SEQS = {"outgroup": "AAAAAAAA", "g1": "CCCCCCCC", "g2": "GGGGGGGG", "g3": "TTTTTTTT", "g4": "ACACACAC",
+            "g5": "CACACACA", "g6": "GGGGGGGG", "g7": "CCCCCCCC"}
+
+    def run_step_4(self, row_order):
+        """Real steps 4, 4b and 4c (5 representatives trimmed to 3); returns the sorted FASTA and the clone map."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name)
+        alignment = base / "core_gene_alignment.aln"
+        alignment.write_text("".join(f">{name}\n{self.SEQS[name]}\n" for name in row_order))
+        (base / "core_alignment_header.embl").write_text("")
+        run_tree_pipeline(str(alignment), 4, "outgroup", str(base), threads=1, stop_step=4, sample_size=3)
+        sorted_fasta = base / "pipeline_temp_core_gene_alignment" / "tree_rdy_fastas" / "core_gene_alignment_sorted.fasta"
+        clone_map = base / "ecosim_output_core_gene_alignment" / "clone_groups.csv"
+        return sorted_fasta.read_text(), clone_map.read_text()
+
+    def test_same_genomes_in_another_row_order_give_the_same_sample(self):
+        names = sorted(self.SEQS)
+        self.assertEqual(self.run_step_4(names), self.run_step_4(names[::-1]))
+
+
+def first_rows_tree(final_folder, tree_folder, max_sequences_per_run=300, **_):
+    """Stands in for make_trees_batch, VeryFastTree left out: a star tree per FASTA on its first
+    max_sequences_per_run rows, which is all the real one builds on."""
+    Path(tree_folder).mkdir(parents=True, exist_ok=True)
+    for fasta in Path(final_folder).glob("*.fasta"):
+        tree = "(" + ",".join(f"{name}:1" for name in fasta_ids(fasta)[:max_sequences_per_run]) + ");\n"
+        (Path(tree_folder) / f"{fasta.stem}_tree.nwk").write_text(tree)
+
+
+def tree_leaves(path):
+    return sorted(leaf.name for leaf in Phylo.read(path, "newick").get_terminals())
+
+
+class TreeLimitTest(unittest.TestCase):
+    """The tree builder takes the first TREE_SEQ_CAP rows of the sorted FASTA and no more, while steps 7-9
+    went on with every row. The genomes past the limit stayed in the rarefaction FASTAs and the clone map
+    and got no ecotype, and since step 4 puts the rows in name order they were the highest accessions."""
+
+    # Eight distinct genomes and a clone of the first, against a limit of 5 sequences (the root and 4 others).
+    SEQS = {"outgroup": "AAAAAAAAAA", **{f"GCA_00000000{i}.1": f"{i:04b}".replace("0", "CA").replace("1", "GT") + "TT"
+                                         for i in range(1, 9)}}
+    SEQS["GCA_000000009.1"] = SEQS["GCA_000000001.1"]
+    HEADER = ("FT   feature         1..4\nFT                   /label=geneA.aln\n"
+              "FT   feature         5..10\nFT                   /label=geneB.aln\n")
+
+    def run_steps(self, stop_step=7, start_step=4, base=None, **settings):
+        """Real steps start_step to stop_step with the tree limit at 5, in a new folder or in the folder base
+        of an earlier call; returns that folder."""
+        if base is None:
+            tmp = tempfile.TemporaryDirectory()
+            self.addCleanup(tmp.cleanup)
+            base = Path(tmp.name)
+            (base / "core_gene_alignment.aln").write_text("".join(f">{name}\n{seq}\n" for name, seq in self.SEQS.items()))
+            (base / "core_alignment_header.embl").write_text(self.HEADER)
+        with mock.patch.object(pipeline, "TREE_SEQ_CAP", 5), \
+                mock.patch.object(pipeline, "make_trees_batch", side_effect=first_rows_tree), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            run_tree_pipeline(str(base / "core_gene_alignment.aln"), start_step, "outgroup", str(base), threads=1,
+                              stop_step=stop_step, gene_counts=[1], replicates=1, **settings)
+        return base
+
+    def genomes_in(self, base):
+        """The genomes in the rooted tree, in the full core genome's FASTA for EcoSim and in the clone map
+        (None without one)."""
+        clone_map = base / "ecosim_output_core_gene_alignment" / "clone_groups.csv"
+        return (tree_leaves(base / "rerooted_trees" / "core_gene_alignment.nwk"),
+                sorted(fasta_ids(base / "rarefaction_fastas_core_gene_alignment" / "full_core_genome.fasta")),
+                sorted(set(clone_map_members(clone_map).values())) if clone_map.exists() else None)
+
+    def test_a_run_that_goes_on_to_ecosim_is_cut_to_the_limit_before_the_tree(self):
+        tree, fasta, representatives = self.genomes_in(self.run_steps())
+        self.assertEqual(len(tree), 5)
+        self.assertIn("outgroup", tree)
+        self.assertEqual(fasta, tree)  # it held all nine, four of them without a leaf in the tree
+        self.assertEqual(representatives, tree)
+
+    def test_the_cut_is_the_seeded_pick_and_not_the_first_rows_by_name(self):
+        picks = {seed: self.genomes_in(self.run_steps(seed=seed))[0] for seed in range(1, 7)}
+        self.assertEqual(self.genomes_in(self.run_steps(seed=1))[0], picks[1])
+        self.assertGreater(len({tuple(pick) for pick in picks.values()}), 1)
+
+    def test_a_dropped_representative_takes_its_clones_out_of_the_clone_map(self):
+        base = self.run_steps()
+        members = clone_map_members(base / "ecosim_output_core_gene_alignment" / "clone_groups.csv")
+        tree = tree_leaves(base / "rerooted_trees" / "core_gene_alignment.nwk")
+        self.assertEqual(sorted(set(members.values())), tree)
+        self.assertEqual("GCA_000000009.1" in members, "GCA_000000001.1" in tree)
+
+    def test_without_dedup_the_run_is_cut_to_the_limit_too(self):
+        # --no-dedup leaves no clone map for the pick to rewrite.
+        tree, fasta, representatives = self.genomes_in(self.run_steps(dedup=False))
+        self.assertEqual((len(tree), fasta, representatives), (5, tree, None))
+
+    def test_a_run_that_stops_at_the_tree_keeps_every_genome(self):
+        base = self.run_steps(stop_step=6)
+        self.assertEqual(tree_leaves(base / "rerooted_trees" / "core_gene_alignment.nwk"),
+                         sorted(set(self.SEQS) - {"GCA_000000009.1"}))
+
+    def test_a_resume_that_would_build_the_tree_on_part_of_an_uncut_set_is_refused(self):
+        # A run that stops at step 6 or earlier keeps every genome. Resumed at step 5 to go on to EcoSim, the
+        # tree builder took the first rows by name and the rest stayed in the FASTAs without a leaf.
+        base = self.run_steps(stop_step=4)
+        with self.assertRaises(SystemExit) as stopped:
+            self.run_steps(base=base, start_step=5)
+        self.assertEqual(stopped.exception.code, 1)
+        tree, fasta, representatives = self.genomes_in(self.run_steps(base=base))  # at step 4, as the stop says
+        self.assertEqual((len(tree), fasta, representatives), (5, tree, tree))
+
+    def test_per_draw_trees_on_part_of_an_uncut_set_are_refused_too(self):
+        base = self.run_steps(stop_step=6)
+        with self.assertRaises(SystemExit) as stopped:
+            self.run_steps(base=base, start_step=7, shared_tree=False)
+        self.assertEqual(stopped.exception.code, 1)
+
+    def test_a_resume_that_builds_no_tree_goes_on_with_every_genome(self):
+        # --stop-step 6, then --start-step 7 on the shared tree: the tree of every genome is already built,
+        # and the FASTAs and the clone map hold the same nine.
+        base = self.run_steps(stop_step=6)
+        tree, fasta, representatives = self.genomes_in(self.run_steps(base=base, start_step=7))
+        self.assertEqual((len(tree), fasta, representatives), (9, tree, tree))
+
+
 class CommandLineTest(unittest.TestCase):
     """pipeline.py as a user runs it: which flags switch the trim and the extra download on."""
 
@@ -206,6 +340,161 @@ fi
 
     def test_no_dedup_requests_only_the_sample_size(self):
         self.assertEqual(self.downloaded_count("--no-dedup"), 200)
+
+
+class PanarooOutputTest(unittest.TestCase):
+    """main() with Panaroo, the tree builder and EcoSim faked: what a run saves in pangenome/, and when
+    intermediate_bakta/ and output_roary/ go."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.work = Path(tmp.name)
+        self.species = self.work / "Test_species"
+        (self.work / "ecosim.jar").write_text("")
+        # main() refuses a run through step 8 without EcoSim's helper folder, which not every machine has.
+        (self.work / "ecosim" / "bin").mkdir(parents=True)
+
+    def main(self, *flags, panaroo=None):
+        """With panaroo, runs from step 3: {file name: text} that the fake Panaroo leaves in
+        output_roary/results. Without it, flags say where to resume."""
+        def fake_panaroo(gff_files, roary_dir, threads, error_log=None):
+            shutil.rmtree(roary_dir / "results", ignore_errors=True)  # as run_panaroo does
+            (roary_dir / "results").mkdir(parents=True)
+            for name, text in panaroo.items():
+                (roary_dir / "results" / name).write_text(text)
+
+        def fake_trees(final_folder, tree_folder, **_):  # stands in for VeryFastTree
+            Path(tree_folder).mkdir(parents=True, exist_ok=True)
+            for fasta in Path(final_folder).glob("*.fasta"):
+                tree = "(" + ",".join(f"{name}:1" for name in fasta_ids(fasta)) + ");\n"
+                (Path(tree_folder) / f"{fasta.stem}_tree.nwk").write_text(tree)
+
+        if panaroo is not None:
+            gff = self.species / "intermediate_bakta" / "g1" / "g1.gff3"  # what steps 1-2 of this run left
+            gff.parent.mkdir(parents=True, exist_ok=True)
+            gff.write_text("")
+            flags = ("--start-step", "3", *flags)
+        argv = ["pipeline.py", "--species", "Test species", "--workdir", str(self.work), "--no-auto-outgroup",
+                "--outgroup-id", "outgroup", "--gene-counts", "1", "--replicates", "1", *flags]
+        with mock.patch.object(sys, "argv", argv), \
+                mock.patch.object(pipeline, "run_panaroo", side_effect=fake_panaroo), \
+                mock.patch.object(pipeline, "collect_provenance", return_value={}), \
+                mock.patch.object(pipeline, "make_trees_batch", side_effect=fake_trees), \
+                mock.patch.object(pipeline, "ECOSIM_JAR", str(self.work / "ecosim.jar")), \
+                mock.patch.object(pipeline, "ECOSIM_DIR", str(self.work / "ecosim")), \
+                mock.patch.object(pipeline, "run_ecosim_batch", return_value=(1, 0)):  # one run finished, none failed
+            pipeline.main()
+
+    @staticmethod
+    def results(tag):
+        """Two core genes in the outgroup and three genomes named after tag."""
+        seqs = {"outgroup": "TTTTTTTTTT", f"{tag}1": "ACGTACGTAC", f"{tag}2": "AAGTACGTAC", f"{tag}3": "ACCTACGTAC"}
+        return {"core_gene_alignment.aln": "".join(f">{name}\n{seq}\n" for name, seq in seqs.items()),
+                "core_alignment_header.embl": "FT   feature         1..4\nFT                   /label=geneA.aln\n"
+                                              "FT   feature         5..10\nFT                   /label=geneB.aln\n",
+                "gene_presence_absence.csv": f"Gene,{','.join(seqs)}\n", "summary_statistics.txt": tag}
+
+    def saved(self):
+        return sorted(p.name for p in (self.species / "pangenome").iterdir())
+
+    def test_step_3_removes_the_alignment_an_earlier_run_saved(self):
+        self.main("--stop-step", "3", "--keep", "core_alignment", panaroo=self.results("first"))
+        self.assertIn("core_gene_alignment.aln", self.saved())
+        # Other genomes, and this run does not keep its alignment: a later --start-step 4 falls back
+        # to pangenome/, where it would find the first run's beside this run's gene table.
+        self.main("--stop-step", "3", panaroo=self.results("second"))
+        self.assertEqual(self.saved(), ["gene_presence_absence.csv", "summary_statistics.txt"])
+        self.assertIn("second", (self.species / "pangenome" / "gene_presence_absence.csv").read_text())
+
+    def test_step_3_without_an_alignment_removes_the_one_an_earlier_run_saved(self):
+        self.main("--stop-step", "3", "--keep", "core_alignment", panaroo=self.results("first"))
+        # No core genes this time, so Panaroo writes no alignment and no header.
+        self.main("--stop-step", "3", "--keep", "core_alignment", panaroo={"summary_statistics.txt": "second"})
+        self.assertEqual(self.saved(), ["summary_statistics.txt"])
+
+    def test_keeping_annotations_is_not_reported_as_a_missing_alignment(self):
+        gff = self.species / "intermediate_bakta" / "g1" / "g1.gff3"
+        no_alignment = {"summary_statistics.txt": "no core genes"}
+        for flags, panaroo, reported, annotations_kept in (
+                (("--keep", "annotations"), self.results("first"), False, True),
+                (("--keep", "all"), self.results("first"), False, True),
+                ((), self.results("first"), False, False),
+                ((), no_alignment, True, True)):  # kept so that a rerun needn't redo Bakta
+            log = io.StringIO()
+            with self.subTest(flags=flags, alignment=panaroo is not no_alignment), contextlib.redirect_stderr(log):
+                self.main("--stop-step", "3", *flags, panaroo=panaroo)
+                self.assertEqual("No core gene alignment produced" in log.getvalue(), reported)
+                self.assertEqual(gff.exists(), annotations_kept)
+
+    def test_a_run_resumed_at_step_8_deletes_the_panaroo_folder(self):
+        self.main("--stop-step", "7", panaroo=self.results("first"))
+        self.assertTrue((self.species / "output_roary" / "results" / "core_gene_alignment.aln").exists())
+        self.main("--start-step", "8")
+        self.assertFalse((self.species / "output_roary").exists())
+        self.assertEqual(self.saved(), ["gene_presence_absence.csv", "summary_statistics.txt"])
+
+    def test_a_resumed_run_saves_the_alignment_it_keeps_before_the_folder_goes(self):
+        self.main("--stop-step", "3", panaroo=self.results("first"))
+        self.assertNotIn("core_gene_alignment.aln", self.saved())
+        self.main("--start-step", "4", "--keep", "core_alignment")
+        self.assertFalse((self.species / "output_roary").exists())
+        self.assertEqual((self.species / "pangenome" / "core_gene_alignment.aln").read_text(),
+                         self.results("first")["core_gene_alignment.aln"])
+        self.assertIn("core_alignment_header.embl", self.saved())
+
+    def test_a_resumed_run_leaves_what_an_earlier_run_saved_in_pangenome(self):
+        # Saved by step 3 under that run's --keep. This run keeps no alignment and has no Panaroo folder to save from.
+        self.main("--keep", "core_alignment", panaroo=self.results("first"))
+        saved = self.saved()
+        self.assertIn("core_gene_alignment.aln", saved)
+        self.main("--start-step", "4")
+        self.assertEqual(self.saved(), saved)
+
+    def test_a_resumed_run_saves_nothing_from_a_panaroo_run_that_did_not_finish(self):
+        self.main("--keep", "core_alignment", panaroo=self.results("first"))
+        # A later Panaroo run died after its gene table and before its alignment, so the resume below
+        # falls back to the first run's saved alignment. The table must not be copied beside it.
+        partial = self.species / "output_roary" / "results" / "gene_presence_absence.csv"
+        partial.parent.mkdir(parents=True)
+        partial.write_text(self.results("second")["gene_presence_absence.csv"])
+        self.main("--start-step", "4")
+        self.assertIn("first1", (self.species / "pangenome" / "gene_presence_absence.csv").read_text())
+        self.assertFalse((self.species / "output_roary").exists())
+
+    def test_a_resumed_run_keeps_the_panaroo_folder_when_asked(self):
+        self.main("--stop-step", "3", panaroo=self.results("first"))
+        self.main("--start-step", "4", "--keep", "panaroo")
+        self.assertTrue((self.species / "output_roary" / "results" / "core_gene_alignment.aln").exists())
+
+    def test_a_resume_leaves_the_panaroo_folder_an_earlier_run_was_told_to_keep(self):
+        # --keep holds for one invocation, and annotations are deleted by default: without this folder the
+        # alignment a resume at step 4 starts from can only be made again by Bakta and Panaroo.
+        alignment = self.species / "output_roary" / "results" / "core_gene_alignment.aln"
+        self.main("--keep", "panaroo", panaroo=self.results("first"))
+        self.main("--start-step", "4", "--no-dedup")
+        self.assertTrue(alignment.exists())
+        self.main("--start-step", "4", "--clone-threshold", "0")  # stopped at "Could not find core gene alignment file"
+        self.assertTrue(alignment.exists())
+
+    def test_a_resume_still_saves_what_it_keeps_from_a_panaroo_folder_that_stays(self):
+        self.main("--keep", "panaroo", panaroo=self.results("first"))
+        self.assertNotIn("core_gene_alignment.aln", self.saved())
+        self.main("--start-step", "4", "--keep", "core_alignment")
+        self.assertIn("core_gene_alignment.aln", self.saved())
+        self.assertTrue((self.species / "output_roary" / "results" / "core_gene_alignment.aln").exists())
+
+    def test_a_new_panaroo_run_that_does_not_keep_its_folder_has_it_deleted(self):
+        # The run that makes the folder decides by its own --keep, whatever an earlier run asked for.
+        self.main("--keep", "panaroo", panaroo=self.results("first"))
+        self.main(panaroo=self.results("second"))
+        self.assertFalse((self.species / "output_roary").exists())
+
+    def test_a_replot_leaves_the_panaroo_folder_as_it_found_it(self):
+        # Like the rarefaction files and the rooted tree, it goes in the run that gets through step 8.
+        self.main("--keep", "panaroo", panaroo=self.results("first"))
+        self.main("--start-step", "10")
+        self.assertTrue((self.species / "output_roary" / "results" / "core_gene_alignment.aln").exists())
 
 
 if __name__ == "__main__":
