@@ -1375,6 +1375,11 @@ def run_pipeline_for_species(species_name, outgroup_name, args):
                       "fix the cause and start again at step 2 (the same command with --start-step 2). That "
                       "annotates only the genomes still without an annotation and does not draw the sample again.",
                       file=sys.stderr)
+                if reason == "the outgroup":
+                    # The genome stays in input/, so every start at step 2 annotates it again and stops here.
+                    print("If Bakta cannot annotate this outgroup at all, give another with --outgroup. To go on "
+                          f"without one, delete {input_dir / 'outgroup.fna'}, leave out --outgroup and add "
+                          "--no-auto-outgroup.", file=sys.stderr)
                 sys.exit(1)
         if args.ani:
             print(f"\n--- FastANI all-vs-all on {len(fasta_files)} genomes ---")
