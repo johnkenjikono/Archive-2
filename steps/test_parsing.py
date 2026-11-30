@@ -26,7 +26,8 @@ def result_xml(ecotypes, criterion=3, npop=2, omega="0.00747", sigma="0.15709", 
         + "".join(f'        <member name="{name}"/>\n' for name in names)
         + "      </ecotype>\n"
         for number, names in enumerate(ecotypes, start=1))
-    fit = (f'  <hillclimb>\n    <result npop="{npop}" omega="{omega}" sigma="{sigma}" likelihood="{likelihood}"/>\n'
+    stated = "" if likelihood is None else f' likelihood="{likelihood}"'  # None: a result that states none
+    fit = (f'  <hillclimb>\n    <result npop="{npop}" omega="{omega}" sigma="{sigma}"{stated}/>\n'
            "  </hillclimb>\n") if hillclimb else ""
     return ('<?xml version="1.0" encoding="UTF-8"?>\n<ecosim type="savefile" version="2.1.7+48b2499">\n'
             + ("" if criterion is None else f'  <criterion value="{criterion}"/>\n')
@@ -87,6 +88,13 @@ class FitMarkersTest(unittest.TestCase):
         result = self.parse(hillclimb=False)
         self.assertEqual((result["criterion"], result["likelihood"], result["fit_ok"]), ("1.50x", None, False))
 
+    def test_a_result_that_states_no_likelihood_is_unknown_not_a_failed_fit(self):
+        # A file from another EcoSim version may not carry the attribute. Marking it False would tell the
+        # reader not to trust a count that nothing shows to be wrong.
+        result = self.parse(likelihood=None)
+        self.assertEqual((result["likelihood"], result["fit_ok"]), (None, None))
+        self.assertIs(self.parse(likelihood=None, sigma="NaN")["fit_ok"], False)
+
     def test_a_criterion_without_a_known_label_is_kept_as_ecosim_wrote_it(self):
         self.assertEqual(self.parse(criterion=7)["criterion"], "7")
         self.assertIsNone(self.parse(criterion=None)["criterion"])
@@ -123,6 +131,15 @@ class RarefactionTablesTest(unittest.TestCase):
         compare_to_full_core(self.folder)
         (row,) = rows(self.folder / "rarefaction_by_gene_count.csv")
         self.assertEqual(row["failed_fits"], "1")
+
+    def test_a_replicate_of_unknown_fit_is_not_counted_as_failed_or_warned_about(self):
+        self.write("sim_species_g1_t2_results.xml", ONE_ECOTYPE, dict(likelihood=None))
+        warnings = self.step_9()
+        (row,) = rows(self.folder / "rarefaction_by_gene_count.csv")
+        self.assertEqual(row["failed_fits"], "0")
+        table = {row["file"]: row for row in rows(self.folder / "ecotype_summary.csv")}
+        self.assertEqual(table["sim_species_g1_t2_results.xml"]["fit_ok"], "")
+        self.assertNotIn("zero likelihood", warnings)
 
     def test_replicates_that_did_not_fit_still_count_in_the_averages_and_support(self):
         # Whether to leave them out is the lab's decision; until then the numbers must not move.

@@ -54,12 +54,21 @@ def load_clone_map(clone_map_path):
 
 def _fit_ok(hillclimb):
     """False when the hill climb found no fit: no result, a likelihood at or below 1e-6 (EcoSim's own test
-    for "zero likelihood"), or an npop, omega or sigma that is not a finite number."""
+    for "zero likelihood"), or an npop, omega or sigma that is not a finite number. None when the result
+    states no likelihood at all, as a file from another EcoSim version may: not known is not the same as
+    not fitted."""
     try:
-        likelihood, *parameters = (float(hillclimb.get(name)) for name in ("likelihood", "npop", "omega", "sigma"))
+        parameters = [float(hillclimb.get(name)) for name in ("npop", "omega", "sigma")]
     except (AttributeError, TypeError, ValueError):  # no <hillclimb> result, or one without these attributes
         return False
-    return likelihood > 1e-6 and all(isfinite(value) for value in parameters)
+    if not all(isfinite(value) for value in parameters):
+        return False
+    if hillclimb.get("likelihood") is None:
+        return None
+    try:
+        return float(hillclimb.get("likelihood")) > 1e-6
+    except ValueError:
+        return False
 
 def parse_ecosim_xml(file_path):
     """
@@ -241,7 +250,7 @@ def compare_to_full_core(folder_path):
                              min(counts), max(counts), n_full,
                              fmt(statistics.mean(aris)) if aris else "",
                              fmt(statistics.mean(len(r[5]) / n_full for r in reps)),
-                             sum(not r[7] for r in reps)])
+                             sum(r[7] is False for r in reps)])
 
     support = folder / "ecotype_support.csv"
     with open(support, "w", newline="") as f:
