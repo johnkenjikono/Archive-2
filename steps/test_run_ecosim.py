@@ -235,6 +235,25 @@ class RunEcosimBatchTest(unittest.TestCase):
                 self.assertNotIn("EcoSim output saved", log)
                 self.assertFalse(self.xml.exists())  # not left for step 9 to parse, nor for a rerun to reuse
 
+    def test_a_failed_interval_helper_costs_the_interval_and_not_the_result(self):
+        # EcoSim's own log when its npopCI helper exits 1: the file then has no <npopCI>, and the ecotypes
+        # are the ones a clean run demarcates. Failing the run would stop step 8 on every rerun.
+        java = fake_java(stdout="Running hillclimbing...\nThe result from hillclimb:\n"
+                                "Running npop confidence interval...\nError reading the output file.\n"
+                                "  Error running the npop confidence interval program!\n"
+                                "Running omega confidence interval...\nThe result from omegaCI:\n"
+                                "Running demarcation...\nThe result from demarcation:\n")
+        counts, log = self.run_batch(java)
+        self.assertEqual(counts, (1, 0))
+        self.assertTrue(self.xml.exists())
+        self.assertIn("lacks a confidence interval", log)
+
+    def test_a_helper_failure_in_a_log_without_stage_lines_fails_the_run(self):
+        # Another EcoSim's wording: the stage cannot be told, so the line is not assumed to be harmless.
+        counts, _ = self.run_batch(fake_java(stdout="Error reading the output file.\n"))
+        self.assertEqual(counts, (0, 1))
+        self.assertFalse(self.xml.exists())
+
     def test_the_error_lines_of_a_good_run_do_not_fail_it(self):
         # With working helpers EcoSim prints these when it cannot narrow a confidence interval.
         java = fake_java(stdout="Running omega confidence interval...\n"

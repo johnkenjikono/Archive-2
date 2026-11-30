@@ -11,6 +11,26 @@ from pathlib import Path
 # ecotype. Not the bare word "Error": with working helpers it prints "Error running the omega confidence
 # interval program!" and "Error, the precision can not be reduced." whenever it cannot narrow an interval.
 HELPER_FAILED = ("is not executable or was not found", "Error reading the output file.")
+# EcoSim's log line as its last stage begins. It logs stage by stage, so what follows this line is the demarcation's.
+DEMARCATION_STARTED = "Running demarcation..."
+
+
+def _helper_failures(stdout):
+    """What EcoSim printed about a failed helper program (HELPER_FAILED), as (in the demarcation, before it),
+    with None where it printed nothing of the kind.
+
+    The stages differ in what a failure costs. Without its demarcation helper EcoSim saves every genome as
+    its own ecotype, and nothing in the file says so. A confidence-interval helper that fails only leaves
+    that interval out of the file: the ecotypes come from the hill climb, and a failed hill climb saves no
+    result at all (see _finished_result). If the stage cannot be told, because this EcoSim words its log
+    differently, the line is taken as the demarcation's.
+    """
+    start = stdout.rfind(DEMARCATION_STARTED)
+    before, during = (stdout[:start], stdout[start:]) if start >= 0 else ("", stdout)
+
+    def said(text):
+        return next((line for line in HELPER_FAILED if line in text), None)
+    return said(during), said(before)
 
 
 def _resolve_ecosim_jar(ecosim_jar=None):
@@ -227,15 +247,21 @@ def run_ecosim_batch(
             # EcoSim exits 0 on most of its own failures (a helper in bin/ that cannot start, a FASTA it
             # rejects, an exception in its worker thread), so only a complete result file counts. Its age
             # is not compared with the inputs here: an earlier file was removed above, so this run wrote it.
-            # A complete file does not count either when EcoSim said that a helper failed (HELPER_FAILED).
-            helper_failed = next((said for said in HELPER_FAILED if said in result.stdout), None)
-            if _finished_result(xml_output) and not helper_failed:
+            # A complete file does not count either when EcoSim said that its demarcation helper failed. A
+            # confidence-interval helper that failed costs the result that interval and nothing else, so the
+            # result is kept: failing it would stop step 8 on a run that fails the same way every time.
+            in_demarcation, before_it = _helper_failures(result.stdout)
+            if _finished_result(xml_output) and not in_demarcation:
                 print(f"✅ EcoSim output saved: {xml_output}")
+                if before_it:
+                    print(f'⚠️  {fasta_path.name}: a helper program failed before the demarcation (EcoSim printed '
+                          f'"{before_it}"), so this result lacks a confidence interval. Its ecotypes are not affected.')
                 succeeded += 1
             else:
                 failed += 1
                 xml_output.unlink(missing_ok=True)  # as above: nothing incomplete or wrong for Step 9 to parse
-                reason = (f'a helper program in bin/ failed (EcoSim printed "{helper_failed}")' if helper_failed
+                helper_said = in_demarcation or before_it
+                reason = (f'a helper program in bin/ failed (EcoSim printed "{helper_said}")' if helper_said
                           else "exited without a complete result")
                 print(f"❌ EcoSim error for {fasta_path.name}: {reason}. {(result.stderr or '').strip()[-500:]}")
         except subprocess.CalledProcessError as e:
