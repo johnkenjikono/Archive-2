@@ -325,6 +325,23 @@ class AnnotationFailureTest(unittest.TestCase):
         self.assertEqual(self.tools.annotated, ["outgroup"])
         self.assertEqual(self.tools.panaroo_genomes, ["outgroup", *self.genomes])
 
+    def test_the_stop_says_how_to_go_on_when_the_outgroup_cannot_be_annotated_at_all(self):
+        # Fixing the cause is not always possible, and the genome stays in input/: the same start at step 2
+        # then ends in the same stop each time, with or without --no-auto-outgroup.
+        self.tools.bakta_failures = {"outgroup"}
+        code, out = self.pipeline("--outgroup", "GCF_900000001.1", "--stop-step", 3)
+        self.assertEqual(code, 1, out)
+        self.assertIn("another with --outgroup", out)
+        self.assertIn("--no-auto-outgroup", out)
+        code, out = self.pipeline("--no-auto-outgroup", "--stop-step", 3)
+        self.assertEqual(code, 1, out)
+        # The way on without an outgroup that the message gives.
+        self.assertIn(str(self.input / "outgroup.fna"), out)
+        (self.input / "outgroup.fna").unlink()
+        code, out = self.pipeline("--no-auto-outgroup", "--stop-step", 3)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.tools.panaroo_genomes, self.genomes)
+
     def test_the_rerun_the_stop_advises_does_not_draw_the_sample_again(self):
         # The advice was to rerun the same command. That repeats step 1, whose draw changes with NCBI's list,
         # and a new draw joins the genomes this stop keeps in input/: Panaroo was then given both.
