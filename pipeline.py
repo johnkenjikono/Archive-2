@@ -34,7 +34,7 @@ from steps.adaptml import run_adaptml
 from steps.med import run_med
 from steps.gene_content import run_gene_content
 from steps.rarefaction import create_rarefaction_fastas, find_gene_header, FULL_CORE_NAME
-from steps.run_ecosim import run_ecosim_batch, _resolve_ecosim_jar
+from steps.run_ecosim import run_ecosim_batch, _resolve_ecosim_jar, _resolve_tree_path
 from steps.parsing import (summarize_ecotypes_in_folder, write_membership_csv, compare_to_full_core,
                            parse_ecosim_xml, write_tree_support, FULL_CORE_XML)
 from steps.dedup_clones import collapse_identical_sequences, trim_representatives, DEFAULT_CLONE_THRESHOLD
@@ -434,6 +434,16 @@ def _outgroup_leaf(tree_path, outgroup_id):
         return None
     return _resolve_outgroup_name(outgroup_id, [t.name for t in Phylo.read(tree_path, "newick").get_terminals()])
 
+def _draws_without_a_tree(fasta_dir, tree_dir):
+    """The rarefaction FASTAs for which run_ecosim_batch finds no tree in tree_dir, by name."""
+    missing = []
+    for fasta in sorted(Path(fasta_dir).glob("*.fasta")):
+        try:
+            _resolve_tree_path(fasta, tree_dir=tree_dir)
+        except FileNotFoundError:
+            missing.append(fasta.stem)
+    return missing
+
 def _sampled_genome(alignment_path, accession):
     """The alignment record an accession names, matched as steps 4-6 match the root; None if it was not sampled."""
     with open(alignment_path) as handle:
@@ -718,7 +728,8 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
             stem = Path(fasta).stem
             unrooted = os.path.join(temp_rare_trees, f"{stem}_tree.nwk")
             if not (os.path.exists(unrooted) and os.path.getsize(unrooted) > 0):
-                print(f"  {stem}: no tree was built, so EcoSim will not run this draw")
+                print(f"  {stem}: no tree was built. EcoSim cannot run this draw, and step 8 will stop on it as a "
+                      "failed run")
                 continue
             # Rerooting is chatty and runs 100x; only show the log when it fails.
             log = io.StringIO()
@@ -732,7 +743,8 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
             if ok:
                 rerooted += 1
             else:
-                print(f"  {stem}: reroot failed, so EcoSim will not run this draw")
+                print(f"  {stem}: reroot failed. EcoSim cannot run this draw, and step 8 will stop on it as a "
+                      "failed run")
                 print(log.getvalue())
         print(f"Rerooted {rerooted} sub-alignment trees in {rarefaction_tree_dir}")
     else:
@@ -821,6 +833,13 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
             print(f"EcoSim failed on {failed} of {succeeded + failed} run(s). The inputs are kept: --start-step 8 "
                   "repeats only the failed run(s). If a run fails the same way again, --start-step 9 goes on "
                   "without it: it summarises the results that exist and then removes the kept inputs.")
+            no_tree = [] if shared_tree else _draws_without_a_tree(rarefaction_out_dir, rarefaction_tree_dir)
+            if no_tree:
+                # With per-draw trees no tree is passed for such a draw to fall back on (see above).
+                named = ", ".join(no_tree[:5]) + (f" and {len(no_tree) - 5} more" if len(no_tree) > 5 else "")
+                print(f"{len(no_tree)} of the failed run(s) had no tree of their own ({named}). Step 8 builds no "
+                      "trees, so repeating it cannot help these: start at step 7, which builds the per-draw trees "
+                      "again and redoes every EcoSim run, or use --start-step 9 to go on without them.")
             if "rarefaction" not in keep:
                 Path(kept_for_rerun).write_text(
                     f"EcoSim failed on {failed} of {succeeded + failed} run(s) in step 8, which therefore did "
