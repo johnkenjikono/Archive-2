@@ -1,5 +1,4 @@
 """Run from the repo root: python -m unittest steps.test_rarefaction_trees"""
-import contextlib
 import shutil
 import subprocess
 import tempfile
@@ -152,13 +151,18 @@ class RarefactionTreeModeTest(unittest.TestCase):
                 mock.patch.object(pipeline, "make_trees_batch", side_effect=no_tree_for_one_draw), \
                 mock.patch.object(run_ecosim.shutil, "which", return_value="/usr/bin/java"), \
                 mock.patch.object(run_ecosim.subprocess, "run", side_effect=fake_java), \
-                contextlib.suppress(SystemExit):  # step 8 stops when a run has failed
+                self.assertRaises(SystemExit) as stopped:
             run_tree_pipeline(str(self.alignment), 7, "outgroup", str(self.base), threads=1, stop_step=8,
                               gene_counts=[1], replicates=2, shared_tree=False)
         self.assertEqual(tree_of, {stem: (self.draw_trees / f"{stem}_tree.nwk").resolve()
                                    for stem in ("full_core_genome", "sim_species_g1_t1")})
         self.assertEqual(sorted(p.name for p in self.out.glob("*_results.xml")),
                          ["full_core_genome_results.xml", "sim_species_g1_t1_results.xml"])
+        # The draw is counted as a failed run: step 8 stops, and keeps its inputs, instead of going on as a
+        # success with one replicate fewer.
+        self.assertEqual(stopped.exception.code, 1)
+        self.assertEqual(sorted(p.name for p in (self.base / "rarefaction_fastas_core_gene_alignment").glob("*.fasta")),
+                         ["full_core_genome.fasta", "sim_species_g1_t1.fasta", "sim_species_g1_t2.fasta"])
 
     def test_default_runs_every_draw_against_the_full_tree(self):
         make_trees, ecosim = self.run_steps()
