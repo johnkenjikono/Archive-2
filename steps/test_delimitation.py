@@ -285,6 +285,60 @@ class StaleNicheOutputTest(unittest.TestCase):
                 self.assertEqual({r["variable"]: r["ecotypes"] for r in csv.DictReader(f)}["niche"], "1")
 
 
+class FailedNicheRerunTest(unittest.TestCase):
+    """A second --niche run on ecotypes that have not changed, as in a re-plot with --start-step 9 or 10.
+    Until it has its own tables it must leave the earlier run's: the labels are paid for and differ from one
+    request to the next, and --adaptml and the interactive tree read genome_metadata.csv."""
+
+    GENOMES = StaleNicheOutputTest.GENOMES
+    fetcher = staticmethod(StaleNicheOutputTest.fetcher)
+    labeler = staticmethod(StaleNicheOutputTest.labeler)
+    first_run = StaleNicheOutputTest.first_run
+
+    def rerun(self, ecosim, **stand_ins):
+        """The same membership again. Returns {file name: bytes} before and after."""
+        before = {path.name: path.read_bytes() for path in ecosim.iterdir()}
+        try:
+            run_niche_analysis(ecosim, "X x", **{"labeler": self.labeler, "fetcher": self.fetcher, **stand_ins})
+        except RuntimeError:
+            pass
+        return before, {path.name: path.read_bytes() for path in ecosim.iterdir()}
+
+    def test_a_failed_request_to_claude_leaves_the_earlier_results(self):
+        def no_answer(species, keys):
+            raise RuntimeError("Claude stopped early: max_tokens")
+
+        with tempfile.TemporaryDirectory() as d:
+            ecosim, found = self.first_run(Path(d))
+            before, after = self.rerun(ecosim, labeler=no_answer, memberships=found)
+            self.assertEqual(sorted(before), sorted([*NICHE_OUTPUTS, "ecotype_membership.csv"]))
+            self.assertEqual(after, before)  # only ecotype_membership.csv was left
+
+    def test_a_failed_request_to_ncbi_leaves_the_earlier_results(self):
+        def no_biosamples(accessions):
+            raise RuntimeError("datasets: 429 Too Many Requests")
+
+        with tempfile.TemporaryDirectory() as d:
+            ecosim, found = self.first_run(Path(d))
+            before, after = self.rerun(ecosim, fetcher=no_biosamples, memberships=found)
+            self.assertEqual(after, before)
+
+    def test_a_rerun_that_succeeds_replaces_every_table_and_nothing_else_is_left(self):
+        def other_labels(species, keys):  # a new request words its labels differently
+            return {k: ("human", f"{dict(k)['isolation_source']} sample") for k in keys}
+
+        with tempfile.TemporaryDirectory() as d:
+            ecosim, _ = self.first_run(Path(d))
+            before, after = self.rerun(ecosim, labeler=other_labels)
+            # Without other methods the method tables are not written again, and the earlier ones hold
+            # statistics of the first request's labels.
+            self.assertEqual(sorted(set(before) - set(after)), ["method_niche_association.csv", "method_niche_crosstab.csv"])
+            self.assertEqual(sorted(set(after) - set(before)), [])  # no scratch file or folder stays behind
+            for name in ("genome_metadata.csv", "ecotype_x_niche.csv"):
+                self.assertIn(b"blood sample", after[name])
+            self.assertEqual(after["ecotype_membership.csv"], before["ecotype_membership.csv"])
+
+
 class ToolTest(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp())
