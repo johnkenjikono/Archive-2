@@ -144,17 +144,24 @@ class Step4RootTest(unittest.TestCase):
         self.assertFalse(self.sorted.exists())
 
     def test_first_record_is_the_leaf_the_tree_is_rooted_on(self):
-        from pipeline import run_tree_pipeline
+        import pipeline
         temp = self.base / "pipeline_temp_core_gene_alignment"
-        (temp / "trees_final").mkdir(parents=True)
-        (temp / "trees_final" / "core_gene_alignment_sorted_tree.nwk").write_text(UNROOTED)  # as step 5 leaves it
-        run_tree_pipeline(str(self.alignment), 4, "GCF_000003.2", str(self.base), threads=1, stop_step=6)
+
+        def fake_trees(final_folder, tree_folder, **_):  # stands in for VeryFastTree
+            Path(tree_folder).mkdir(parents=True, exist_ok=True)
+            (Path(tree_folder) / "core_gene_alignment_sorted_tree.nwk").write_text(UNROOTED)
+
+        # Not a tree file put there beforehand: step 5 reuses one only if it is recorded as built on this
+        # sorted FASTA.
+        with mock.patch.object(pipeline, "make_trees_batch", side_effect=fake_trees):
+            pipeline.run_tree_pipeline(str(self.alignment), 4, "GCF_000003.2", str(self.base), threads=1, stop_step=6)
         self.assertEqual(root_leaves(self.base / "rerooted_trees" / "core_gene_alignment.nwk"),
                          [first_id(temp / "tree_rdy_fastas" / "core_gene_alignment_sorted.fasta")])
 
 
 class TypeStrainRootTest(unittest.TestCase):
-    """pipeline.py without an outgroup, against a fake `datasets` CLI that names the reference genome."""
+    """pipeline.py without an outgroup, against a fake `datasets` CLI that names the reference genome
+    and a fake tree builder."""
 
     def run_steps_4_to_6(self, reference):
         tmp = tempfile.TemporaryDirectory()
@@ -163,14 +170,17 @@ class TypeStrainRootTest(unittest.TestCase):
         folder = work / "Test_species"
         write_alignment(folder / "output_roary" / "results")
         temp = folder / "pipeline_temp_core_gene_alignment"
-        (temp / "trees_final").mkdir(parents=True)
-        (temp / "trees_final" / "core_gene_alignment_sorted_tree.nwk").write_text(UNROOTED)  # as step 5 leaves it
         fake = work / "bin" / "datasets"
         fake.parent.mkdir()
         fake.write_text(f"""#!/bin/sh
 echo '{{"accession":"{reference}","organism":{{"organism_name":"Test species"}},"assembly_info":{{"refseq_category":"reference genome"}}}}'
 """)
         fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+        # Not a tree file put there beforehand: step 5 reuses one only if it is recorded as built on this
+        # sorted FASTA. The tree builder prints its tree, and so does this stand-in for it.
+        builder = fake.parent / "veryfasttree"
+        builder.write_text(f"#!/bin/sh\necho '{UNROOTED.strip()}'\n")
+        builder.chmod(builder.stat().st_mode | stat.S_IEXEC)
         env = {**os.environ, "PATH": f"{fake.parent}{os.pathsep}{os.environ['PATH']}"}
         repo = Path(__file__).resolve().parent.parent
         done = subprocess.run([sys.executable, str(repo / "pipeline.py"), "--species", "Test species", "--workdir", str(work),
