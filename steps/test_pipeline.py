@@ -281,7 +281,7 @@ class GenomeCapTest(unittest.TestCase):
     def test_a_run_that_downloads_keeps_its_cap(self):
         self.seed_input()  # genomes an earlier run left in input/, beside the two this run downloads
         self.pipeline("--sample-size", 2, "--oversample", 0, "--stop-step", 2, "--db", self.work)
-        self.assertLessEqual(len(self.tools.annotated), pipeline.MAX_GFF_FILES)
+        self.assertEqual(len(self.tools.annotated), pipeline.MAX_GFF_FILES)  # the cap itself, not a smaller cut
 
     def test_a_genome_folder_past_the_tree_limit_gives_ecosim_the_genomes_in_its_tree(self):
         # Without the cap of 231 such a folder reaches the tree builder, which takes the first 300 rows. The

@@ -332,7 +332,10 @@ class EcosimHelpersTest(unittest.TestCase):
     def step_8(self, ecosim_dir):
         """Step 8 alone with java stood in for; returns (exit status, output, whether EcoSim was started)."""
         tools = Tools("java")
+        jar = self.work / "ecosim.jar"  # not the machine's: an exported ECOSIM_JAR must not decide this test
+        jar.write_text("")
         with mock.patch.object(pipeline, "ECOSIM_DIR", str(ecosim_dir)), \
+                mock.patch.object(pipeline, "ECOSIM_JAR", str(jar)), \
                 mock.patch("shutil.which", lambda program: f"/stand-in/{program}"):
             try:
                 code, out = run_main("--species", "Toy species", "--workdir", self.work, "--no-auto-outgroup",
