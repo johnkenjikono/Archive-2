@@ -3,9 +3,12 @@
 One-time:  modal run modal_app.py::download_bakta_db            (add --light for the small db)
 One run:   modal run --detach modal_app.py --species "Treponema pallidum" --outgroup "Treponema paraluiscuniculi" --extra "--sample-size 10"
            (--detach is required: the command returns at once and the run continues on Modal)
-Batch:     modal run modal_app.py --csv-file species.csv         (one container per species, in parallel)
-Results:   modal volume get ecotype-results Treponema_pallidum/ecosim_output_core_gene_alignment .
+Batch:     modal run --detach modal_app.py --csv-file species.csv --extra "--niche --papers --keep annotations,core_alignment"
+           (one container per species, in parallel; returns at once, follow the runs on the Modal dashboard)
+Results:   modal volume get ecotype-results-v2 Treponema_pallidum/ecosim_output_core_gene_alignment .
+Keys:      ANTHROPIC_API_KEY (--niche, --papers) and optionally NCBI_API_KEY are sent from the repo's .env.
 """
+import os
 import shlex
 import subprocess
 import sys
@@ -41,7 +44,8 @@ image = (
 
 app = modal.App("ecotype-pipeline", image=image)
 bakta_db = modal.Volume.from_name("bakta-db", create_if_missing=True)
-results = modal.Volume.from_name("ecotype-results", create_if_missing=True)
+# v2: a v1 Volume is only recommended for 5 concurrent writers and caps at 500,000 files; a batch has far more of both.
+results = modal.Volume.from_name("ecotype-results-v2", create_if_missing=True, version=2)
 
 
 @app.function(volumes={"/bakta": bakta_db}, timeout=TIMEOUT)
@@ -58,6 +62,12 @@ def download_bakta_db(light: bool = False):
 @app.function(
     volumes={"/bakta": bakta_db, "/results": results},
     cpu=CPUS, memory=MEMORY_MB, timeout=TIMEOUT,
+    secrets=[modal.Secret.from_dotenv(__file__)],  # the repo's .env: ANTHROPIC_API_KEY, NCBI_API_KEY
+    # One more attempt after a timeout or a lost container. Bakta skips genomes it already annotated, but
+    # only while intermediate_bakta/ is still there: pass --keep annotations so a late retry stays cheap.
+    retries=1,
+    # Preemption restarts a run from Panaroo. ECOTYPE_NONPREEMPTIBLE=1 at launch avoids that at 3x the price.
+    nonpreemptible=os.environ.get("ECOTYPE_NONPREEMPTIBLE") == "1",
 )
 def run_species(species: str, outgroup: str = "", db: str = "db", extra: str = ""):
     """Run pipeline.py for one species; results land in the ecotype-results volume."""
@@ -79,11 +89,10 @@ def main(species: str = "", csv_file: str = "", outgroup: str = "", db: str = "d
         from pipeline import load_species_outgroups_from_csv
 
         rows = load_species_outgroups_from_csv(csv_file)
-        outcomes = run_species.starmap(
-            [(sp, og, db, extra) for _, sp, og in rows], return_exceptions=True
-        )
-        for (row, sp, _), outcome in zip(rows, outcomes):
-            print(f"Row {row} {sp}: {'failed: ' + str(outcome) if isinstance(outcome, Exception) else 'ok'}")
+        # spawn, not starmap: every row is handed to Modal before this returns (see the single-species note).
+        for row, sp, og in rows:
+            print(f"Row {row} {sp}: started as {run_species.spawn(sp, og, db, extra).object_id}")
+        print(f"Started {len(rows)} run(s). With --detach they keep running after this exits.")
     elif species:
         # spawn, not remote: hand the run to Modal and return, so it can't be cancelled by this terminal
         # disconnecting (e.g. a laptop sleeping). Needs `modal run --detach`, or the app stops on return.

@@ -378,16 +378,16 @@ This writes `species_outgroups.csv`. Rows that already have an outgroup are left
 
 ### On Modal (cloud Linux)
 
-`modal_app.py` runs the same `pipeline.py` in a Linux container on [Modal](https://modal.com). The image holds the same `ecotype` conda env (from `environment.yml`), the `gubbins` env for `--mask-recombination` (from `environment-gubbins.yml`) and Linux builds of the EcoSim helpers (built by `tools/build_ecosim_linux.sh`). The Bakta database and all results live in Modal Volumes (`bakta-db`, `ecotype-results`), so they survive between runs and `--start-step` resumes work.
+`modal_app.py` runs the same `pipeline.py` in a Linux container on [Modal](https://modal.com). The image holds the same `ecotype` conda env (from `environment.yml`), the `gubbins` env for `--mask-recombination` (from `environment-gubbins.yml`) and Linux builds of the EcoSim helpers (built by `tools/build_ecosim_linux.sh`). The Bakta database and all results live in Modal Volumes (`bakta-db`, `ecotype-results-v2`), so they survive between runs and `--start-step` resumes work.
 
 ```bash
 pip install modal && modal setup   # one-time: installs the client, logs in
 modal run modal_app.py::download_bakta_db                      # one-time; add --light for db-light (then pass --db db-light)
 
 modal run --detach modal_app.py --species "Treponema pallidum" --outgroup "Treponema paraluiscuniculi" --extra "--sample-size 10"   # --detach required; returns at once
-modal run modal_app.py --csv-file species.csv                  # one container per row, all in parallel
+modal run --detach modal_app.py --csv-file species.csv --extra "--niche --papers --keep annotations,core_alignment"   # one container per row, all in parallel; --detach required
 
-modal volume get ecotype-results Treponema_pallidum/ecosim_output_core_gene_alignment .
+modal volume get ecotype-results-v2 Treponema_pallidum/ecosim_output_core_gene_alignment .
 ```
 
 `--extra` passes any other `pipeline.py` flags, e.g. `--extra "--start-step 8 --outgroup-id outgroup"`. Each container gets 16 CPUs and 64 GB RAM (`CPUS` / `MEMORY_MB` at the top of `modal_app.py`) and a 24-hour limit, which is Modal's maximum. If a run fails, whatever it wrote is kept in the volume.

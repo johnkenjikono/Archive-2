@@ -1,0 +1,47 @@
+Species Name,Genomes,Notes,Outgroup
+Campylobacter coli,198,NCBI taxid 195; outgroup: Campylobacter jejuni subsp. jejuni NCTC 11168 = ATCC 700819 (reference genome; Complete Genome),GCF_000009085.1
+Bacillus anthracis,198,NCBI taxid 1392; outgroup: Bacillus cereus ATCC 14579 (reference genome; Complete Genome),GCF_006094295.1
+Klebsiella oxytoca,197,NCBI taxid 571; outgroup: Klebsiella michiganensis (reference genome; Complete Genome),GCF_015139575.1
+Streptococcus dysgalactiae,197,NCBI taxid 1334; outgroup: Streptococcus pyogenes (reference genome; Complete Genome),GCF_900475035.1
+Klebsiella michiganensis,193,NCBI taxid 1134687; outgroup: Klebsiella oxytoca (reference genome; Complete Genome),GCF_900636985.1
+Enterobacter cloacae,187,NCBI taxid 550; outgroup: Enterobacter hormaechei (reference genome; Complete Genome),GCF_019048245.1
+Corynebacterium pseudotuberculosis,183,NCBI taxid 1719; outgroup: Corynebacterium ulcerans 809 (reference genome; Complete Genome),GCF_000215645.1
+Streptococcus thermophilus,182,NCBI taxid 1308; outgroup: Streptococcus salivarius JIM8777 (reference genome; Complete Genome),GCF_000253315.1
+Neisseria meningitidis,179,NCBI taxid 487; outgroup: Neisseria gonorrhoeae (reference genome; Complete Genome),GCF_013030075.1
+Ralstonia pseudosolanacearum,172,NCBI taxid 1310165; outgroup: Ralstonia solanacearum (reference genome; Complete Genome),GCF_001587155.1
+Shigella flexneri,170,NCBI taxid 623; outgroup: Escherichia fergusonii (reference genome; Complete Genome),GCF_020097475.1
+Pseudomonas putida,167,NCBI taxid 303; outgroup: Pseudomonas entomophila L48 (reference genome; Complete Genome),GCF_000026105.1
+Lacticaseibacillus paracasei,164,NCBI taxid 1597; outgroup: Lacticaseibacillus casei DSM 20011 = JCM 1134 = ATCC 393 (reference genome; Complete Genome),GCF_000829055.1
+Lactococcus lactis,162,NCBI taxid 1358; outgroup: Lactococcus cremoris subsp. cremoris KW2 (reference genome; Complete Genome),GCF_000468955.1
+Bacillus thuringiensis,157,NCBI taxid 1428; outgroup: Bacillus cytotoxicus NVH 391-98 (reference genome; Complete Genome),GCF_000017425.1
+Bacteroides fragilis,156,NCBI taxid 817; outgroup: Bacteroides thetaiotaomicron (reference genome; Complete Genome),GCF_014131755.1
+Mycobacteroides abscessus,156,NCBI taxid 36809; outgroup: Mycobacteroides chelonae CCUG 47445 (reference genome; Complete Genome),GCF_001632805.1
+Brucella abortus,155,NCBI taxid 235; outgroup: Brucella melitensis bv. 1 str. 16M (reference genome; Complete Genome),GCF_000007125.1
+Ralstonia solanacearum,151,NCBI taxid 305; outgroup: Ralstonia pseudosolanacearum (reference genome; Complete Genome),GCF_024925465.1
+Brucella melitensis,149,NCBI taxid 29459; outgroup: Brucella abortus 544 (reference genome; Scaffold),GCF_000369945.1
+Limosilactobacillus fermentum,143,NCBI taxid 1613; outgroup: Limosilactobacillus gorillae (reference genome; Contig),GCF_001293735.1
+Bradyrhizobium diazoefficiens,138,NCBI taxid 1355477; outgroup: Bradyrhizobium japonicum (reference genome; Complete Genome),GCF_030584785.1
+Bacillus amyloliquefaciens,130,NCBI taxid 1390; outgroup: Bacillus velezensis FZB42 (reference genome; Complete Genome),GCF_000015785.2
+Mycobacterium avium,128,NCBI taxid 1764; outgroup: Mycobacterium intracellulare ATCC 13950 (reference genome; Complete Genome),GCF_000277125.1
+Bifidobacterium pseudocatenulatum,126,NCBI taxid 28026; outgroup: Bifidobacterium catenulatum DSM 16992 = JCM 1194 = LMG 11043 (reference genome; Complete Genome),GCF_001025195.1
+Xylella fastidiosa,124,NCBI taxid 2371; outgroup: Xylella taiwanensis (reference genome; Complete Genome),GCF_013177435.1
+Flavobacterium psychrophilum,123,NCBI taxid 96345; outgroup: Flavobacterium branchiophilum FL-15 (reference genome; Complete Genome); LOW CONFIDENCE: nearest relative not established,GCF_000253275.1
+Elizabethkingia anophelis,123,NCBI taxid 1117645; outgroup: Elizabethkingia miricola (reference genome; Contig),GCF_001483145.1
+Aeromonas hydrophila,122,NCBI taxid 644; outgroup: Aeromonas dhakensis (reference genome; Complete Genome),GCF_002285935.1
+Lacticaseibacillus rhamnosus,121,NCBI taxid 47715; outgroup: Lacticaseibacillus paracasei subsp. paracasei 8700:2 (reference genome; Complete Genome),GCF_000155515.2
+Pseudomonas chlororaphis,120,NCBI taxid 587753; outgroup: Pseudomonas protegens CHA0 (reference genome; Complete Genome),GCF_900560965.1
+Priestia megaterium,118,NCBI taxid 1404; outgroup: Priestia aryabhattai (reference genome; Complete Genome),GCF_002688605.1
+Morganella morganii,116,NCBI taxid 582; outgroup: Morganella psychrotolerans (reference genome; Scaffold),GCF_039523655.1
+Pseudomonas syringae,113,NCBI taxid 317; outgroup: Pseudomonas cichorii (reference genome; Complete Genome),GCF_018343775.1
+Apilactobacillus kunkeei,113,NCBI taxid 148814; outgroup: Apilactobacillus apinorum (reference genome; Contig),GCF_042664855.1
+Aeromonas salmonicida,112,NCBI taxid 645; outgroup: Aeromonas bestiarum (reference genome; Complete Genome),GCF_028751155.1
+Borreliella burgdorferi,112,NCBI taxid 139; outgroup: Borreliella bissettiae DN127 (reference genome; Complete Genome),GCF_000222305.1
+Aeromonas veronii,110,NCBI taxid 654; outgroup: Aeromonas jandaei (reference genome; Complete Genome),GCF_016127195.1
+Fusobacterium nucleatum,109,NCBI taxid 851; outgroup: Fusobacterium periodonticum (reference genome; Complete Genome),GCF_963264975.1
+Shigella sonnei,107,NCBI taxid 624; outgroup: Escherichia coli O157:H7 str. Sakai (reference genome; Complete Genome),GCF_000008865.2
+Akkermansia muciniphila,107,NCBI taxid 239935; outgroup: Akkermansia massiliensis (reference genome; Contig),GCF_023516715.1
+Enterobacter roggenkampii,107,NCBI taxid 1812935; outgroup: Enterobacter asburiae (reference genome; Complete Genome),GCF_007035805.1
+Leuconostoc mesenteroides,107,NCBI taxid 1245; outgroup: Leuconostoc pseudomesenteroides (reference genome; Complete Genome),GCF_016127255.1
+Lactococcus cremoris,105,NCBI taxid 1359; outgroup: Lactococcus lactis subsp. lactis (reference genome; Complete Genome),GCF_003176835.1
+Erwinia aphidicola,100,NCBI taxid 68334; outgroup: Erwinia persicina (reference genome; Complete Genome),GCF_019844095.1
+Acinetobacter pittii,100,NCBI taxid 48296; outgroup: Acinetobacter calcoaceticus (reference genome; Contig),GCF_900444805.1

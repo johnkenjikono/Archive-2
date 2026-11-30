@@ -7,8 +7,8 @@ source fields into a small set of labels, and tests ecotype x label association.
 
 Writes into the EcoSim output folder:
   genome_metadata.csv           one row per genome: host, niche, country, year + the raw_* fields Claude saw
-  ecotype_x_<variable>.csv      ecotype x category counts (host, niche, country)
-  ecotype_niche_association.csv chi-squared, Cramer's V and permutation p-value per variable
+  ecotype_x_<variable>.csv      ecotype x category counts (host, niche, country, year, and each raw BioSample field)
+  ecotype_niche_association.csv chi-squared, Cramer's V and permutation p-value per variable (contingency test)
 
 Needs ANTHROPIC_API_KEY.
 
@@ -37,6 +37,7 @@ LLM_FIELDS = ("host", "host_disease", "isolation_source", "sample_type", "source
 CHUNK = 200  # distinct field combinations per Claude request
 PERMUTATIONS = 2000
 UNKNOWN = "unknown"
+MISSING = {"", "missing", "not collected", "not provided", "not applicable", "unknown", "na", "n/a"}
 
 
 def load_membership(membership_csv):
@@ -69,8 +70,7 @@ def fetch_biosamples(accessions):
 def country_and_year(attrs):
     country = attrs.get("geo_loc_name", "").split(":")[0].strip()
     year = re.search(r"\b(1[89]|20)\d\d\b", attrs.get("collection_date", ""))
-    missing = {"", "missing", "not collected", "not provided", "not applicable", "unknown"}
-    return (UNKNOWN if country.lower() in missing else country), (year.group(0) if year else "")
+    return (UNKNOWN if country.lower() in MISSING else country), (year.group(0) if year else "")
 
 
 def _llm_key(attrs):
@@ -183,9 +183,14 @@ def run_niche_analysis(ecosim_out_dir, species, labeler=label_with_claude, fetch
     meta = fetcher(sorted(ecotype_of))
     keys = sorted({_llm_key(meta.get(a, {})) for a in ecotype_of})
     print(f"Asking {LLM_MODEL} to label {len(keys)} distinct metadata record(s)")
-    labels = labeler(species, keys)
+    try:
+        labels = labeler(species, keys)
+    except RuntimeError as exc:  # Claude declines some species (e.g. select agents); the raw fields need no labels
+        print(f"Warning: {exc}. host and niche are left '{UNKNOWN}'; country, year and the raw fields are still tested.")
+        labels = {}
 
-    columns = {"host": {}, "niche": {}, "country": {}}
+    # Contingency test for every environmental parameter: Claude's labels, country, year and each raw field.
+    columns = {"host": {}, "niche": {}, "country": {}, "year": {}, **{f"raw_{k}": {} for k in LLM_FIELDS}}
     with open(out / "genome_metadata.csv", "w", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(["accession", "ecotype", "host", "niche", "country", "year", *(f"raw_{k}" for k in LLM_FIELDS)])
@@ -194,6 +199,10 @@ def run_niche_analysis(ecosim_out_dir, species, labeler=label_with_claude, fetch
             host, niche = labels.get(_llm_key(attrs), (UNKNOWN, UNKNOWN))
             country, year = country_and_year(attrs)
             columns["host"][acc], columns["niche"][acc], columns["country"][acc] = host, niche, country
+            columns["year"][acc] = year or UNKNOWN
+            for k in LLM_FIELDS:  # ponytail: raw text compared as-is (lowercased); "missing" etc. become unknown
+                value = attrs.get(k, "").strip().lower()
+                columns[f"raw_{k}"][acc] = UNKNOWN if value in MISSING else value
             writer.writerow([acc, ecotype_of[acc], host, niche, country, year, *(attrs.get(k, "") for k in LLM_FIELDS)])
 
     assoc_path = out / "ecotype_niche_association.csv"
@@ -223,6 +232,17 @@ def _self_test():
     assert stat == 0 and v == 0 and p == 1
     assert country_and_year({"geo_loc_name": "United Kingdom: Scotland", "collection_date": "2018"}) == ("United Kingdom", "2018")
     assert country_and_year({"geo_loc_name": "missing", "collection_date": "not collected"}) == (UNKNOWN, "")
+    # A labeler that fails (Claude refusing) still leaves the country, year and raw-field tests.
+    import tempfile
+    def refuse(species, keys):
+        raise RuntimeError("Claude stopped early: refusal")
+    with tempfile.TemporaryDirectory() as tmp:
+        with open(Path(tmp) / "ecotype_membership.csv", "w", newline="") as f:
+            csv.writer(f).writerows([["file", "ecotype", "taxon"], *(["full_core_genome_results.xml", e, a] for a, e in eco.items())])
+        meta = {a: {"geo_loc_name": "Kenya" if e == "1" else "Peru", "host": "cattle"} for a, e in eco.items()}
+        assert run_niche_analysis(tmp, "X", labeler=refuse, fetcher=lambda accs: meta)
+        rows = {r["variable"]: r for r in csv.DictReader(open(Path(tmp) / "ecotype_niche_association.csv"))}
+        assert rows["country"]["cramers_v"] == "1.0" and rows["niche"]["chi2"] == "", rows
     print("self-test passed")
 
 
