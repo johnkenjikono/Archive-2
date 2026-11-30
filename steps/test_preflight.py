@@ -183,6 +183,24 @@ class WorkdirPathTest(unittest.TestCase):
         self.assertEqual(code, 2, out)
         self.assertIn("space", out)
 
+    def test_the_default_workdir_is_refused_inside_a_folder_with_a_space(self):
+        # The commonest case: pipeline.py started in a folder whose path has a space, with --workdir left at
+        # its default or given as ".". Panaroo gets the resolved path, so that is the one to check.
+        here = self.tmp / "has space"
+        gff = here / "Toy_species" / "intermediate_bakta" / "g1" / "g1.gff3"
+        gff.parent.mkdir(parents=True)
+        gff.write_text("")
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(here)
+        for workdir in ((), ("--workdir", ".")):
+            with self.subTest(workdir=workdir):
+                tools = Tools("panaroo_patched.py")
+                code, out = run_main("--species", "Toy species", *workdir, "--no-auto-outgroup",
+                                     "--start-step", 3, "--stop-step", 3, tools=tools)
+                self.assertEqual(tools.started, [])  # Panaroo was started with -o <...>/has space/Toy_species/...
+                self.assertEqual(code, 2, out)
+                self.assertIn("space", out)
+
     def test_a_workdir_without_a_space_still_runs_panaroo(self):
         code, out, panaroo = self.panaroo_step(self.tmp / "no_space")
         self.assertNotEqual(code, 2, out)
