@@ -181,6 +181,20 @@ class DownloadScratchTest(unittest.TestCase):
         self.assertTrue(leftover.exists())
         self.assertEqual(os.listdir(self.launch_dir), ["temp_ext"])  # and no zip beside it
 
+    def test_a_download_folder_left_by_a_stopped_run_is_removed(self):
+        # A run ended by a signal (the window's Stop button, a preempted container) never removes its own,
+        # and on Modal the species folder is the results volume.
+        species = self.work / "Fake_alpha"
+        left = species / "download_abc12345"
+        (left / "temp_ext").mkdir(parents=True)
+        (left / "genomes.zip").write_text("partial")
+        not_ours = species / "download_notes"  # holds something this step never writes, so it is left alone
+        not_ours.mkdir()
+        (not_ours / "readme.txt").write_text("someone's own")
+        self.download("Fake alpha")
+        self.assertFalse(left.exists())
+        self.assertTrue((not_ours / "readme.txt").exists())
+
     def test_a_failed_extraction_leaves_nothing_for_the_next_species(self):
         self.tools.corrupt = {ALPHA[2]}  # extraction stops at the damaged genome, after the first two
         with self.assertRaises(zipfile.BadZipFile):

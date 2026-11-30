@@ -280,6 +280,12 @@ def process_species_genome(species_name, sample_size, output_dir, random_seed=42
         sys.exit(1)
 
     os.makedirs(output_dir, exist_ok=True)
+    # A run ended by a signal (the window's Stop button, a preempted container) never removes its download
+    # folder, and on Modal the species folder is the results volume. Only folders that hold nothing but what
+    # this step puts there are taken for one.
+    for leftover in glob.glob(os.path.join(glob.escape(os.path.dirname(os.path.abspath(output_dir))), "download_*")):
+        if os.path.isdir(leftover) and set(os.listdir(leftover)) <= {"genomes.zip", "temp_ext"}:
+            _cleanup(leftover, "download folder left by a run that was stopped")
     # Download and unpack in a folder of this run's own beside input/, removed however the step ends.
     # A fixed ./temp_ext in the current directory let a leftover from a failed run, or a second run
     # started from the same directory, put another species' genomes into this species' input/.
