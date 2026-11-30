@@ -1254,8 +1254,11 @@ def run_pipeline_for_species(species_name, outgroup_name, args):
                 # genomes are left out and the run goes on, which the spare genomes of --oversample allow for;
                 # how many are too many is not settled, so no share of them stops a run.
                 reason = "every genome" if len(failed) == len(fasta_files) else "the outgroup"
+                # Not "rerun the same command": step 1 would draw the sample again, NCBI's list changes, and a
+                # new draw joins the genomes kept in input/.
                 print(f"Error: Bakta failed on {reason}. The genomes and the finished annotations are kept: "
-                      "fix the cause and rerun the same command, which annotates only the genomes still missing.",
+                      "fix the cause and start again at step 2 (the same command with --start-step 2). That "
+                      "annotates only the genomes still without an annotation and does not draw the sample again.",
                       file=sys.stderr)
                 sys.exit(1)
         if args.ani:
