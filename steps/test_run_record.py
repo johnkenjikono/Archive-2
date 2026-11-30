@@ -12,6 +12,7 @@ from unittest import mock
 import pipeline
 from steps.download_outgroup import outgroup_label
 from steps.parsing import FULL_CORE_XML
+from steps.test_oversample import first_rows_tree
 
 OUTGROUP = "GCF_900000009.1"
 
@@ -91,6 +92,22 @@ class RunRecordTest(unittest.TestCase):
     def record(self):
         return json.loads((self.folder / "run_parameters.json").read_text())
 
+    def resume_at_step_4(self, *flags):
+        """A resume at step 4 on the alignment a Panaroo run of the folder would have left: the downloaded
+        outgroup and three genomes, two genes. Stand-ins for the tree builder and for Gubbins."""
+        results = self.folder / "output_roary" / "results"
+        results.mkdir(parents=True, exist_ok=True)
+        seqs = {"outgroup": "TTTTTTTTTT", "GCA_1.1": "ACGTACGTAC", "GCA_2.1": "AAGTACGTAC", "GCA_3.1": "ACCTACGTAC"}
+        (results / "core_gene_alignment.aln").write_text("".join(f">{name}\n{seq}\n" for name, seq in seqs.items()))
+        (results / "core_alignment_header.embl").write_text(
+            "FT   feature         1..4\nFT                   /label=geneA.aln\n"
+            "FT   feature         5..10\nFT                   /label=geneB.aln\n")
+        (results / "gene_presence_absence.csv").write_text(f"Gene,{','.join(seqs)}\n")
+        with mock.patch.object(pipeline, "make_trees_batch", side_effect=first_rows_tree), \
+                mock.patch.object(pipeline, "gubbins_command", return_value=["run_gubbins.py"]), \
+                mock.patch.object(pipeline, "mask_recombinant_regions", return_value={"blocks": 0}):
+            self.pipeline("--start-step", "4", *flags)
+
     def test_automatically_chosen_outgroup_is_recorded(self):
         self.pipeline("--stop-step", "2")
         self.assertEqual(self.record()["outgroup"], OUTGROUP)
@@ -128,10 +145,50 @@ class RunRecordTest(unittest.TestCase):
         self.pipeline("--sample-size", "6", "--stop-step", "2")
         with self.assertRaises(SystemExit):  # there is no alignment to start step 4 from
             # Step 4 only: a run through step 8 is refused before it starts where EcoSim's helpers are not built.
-            self.pipeline("--start-step", "4", "--stop-step", "4", "--sample-size", "999")
+            self.pipeline("--start-step", "4", "--stop-step", "4", "--sample-size", "999", "--clone-threshold", "0.5")
+        record = self.record()
+        self.assertEqual((record["sample_size"], record["clone_threshold"]), (6, 1e-05))
+        self.assertEqual([(run["start_step"], run["sample_size"]) for run in record["invocations"]], [(4, 999)])
+
+    def test_a_resume_that_reruns_a_step_puts_that_steps_settings_at_the_top(self):
+        # The rerun the pipeline's own warning recommends for a run that was not masked. Every result then
+        # comes from the masked run, and the top went on saying mask_recombination false, 1e-05 and 20.
+        self.pipeline("--sample-size", "6", "--seed", "7", "--stop-step", "2")
+        self.resume_at_step_4("--stop-step", "7", "--mask-recombination", "--clone-threshold", "0", "--replicates", "5",
+                              "--gene-counts", "1")
+        record = self.record()
+        self.assertEqual([record[key] for key in ("mask_recombination", "clone_threshold", "replicates", "gene_counts")],
+                         [True, 0.0, 5, [1]])
+        # Step 1 was not run again, so what it worked from stays: the resume's own defaults are 200 and 42.
+        self.assertEqual([record[key] for key in ("sample_size", "seed", "start_step")], [6, 7, 1])
+        self.assertEqual([(run["start_step"], run["sample_size"], run["replicates"]) for run in record["invocations"]],
+                         [(4, 200, 5)])
+
+    def test_a_resume_changes_nothing_at_the_top_for_a_step_it_stops_short_of(self):
+        self.pipeline("--stop-step", "2")
+        self.resume_at_step_4("--stop-step", "4", "--clone-threshold", "0", "--replicates", "5")
+        record = self.record()
+        self.assertEqual((record["clone_threshold"], record["replicates"]), (0.0, 20))  # step 7 did not run
+
+    def test_a_start_at_step_2_on_genomes_step_1_did_not_draw_begins_a_new_record(self):
+        # The window's Local genome folder mode copies genomes into input/ and starts at step 2. A second such
+        # run, on other genomes, was filed as a resume of the first one.
+        self.pipeline("--sample-size", "6", "--seed", "7", "--stop-step", "2")  # deletes input/ after annotating
+        (self.folder / "input").mkdir()
+        for name in ("isolate_1", "isolate_2"):
+            (self.folder / "input" / f"{name}.fna").write_text(f">{name}\nACGT\n")
+        self.pipeline("--start-step", "2", "--stop-step", "2", "--clone-threshold", "0")
+        record = self.record()
+        self.assertEqual((record["start_step"], record["clone_threshold"], record["seed"]), (2, 0.0, 42))
+        self.assertNotIn("invocations", record)
+
+    def test_a_start_at_step_2_without_genomes_does_not_begin_a_new_record(self):
+        self.pipeline("--sample-size", "6", "--stop-step", "2")  # deletes input/ after annotating
+        with self.assertRaises(SystemExit):  # no FASTA files to annotate
+            self.pipeline("--start-step", "2", "--stop-step", "2", "--sample-size", "999", "--no-auto-outgroup")
         record = self.record()
         self.assertEqual(record["sample_size"], 6)
-        self.assertEqual([(run["start_step"], run["sample_size"]) for run in record["invocations"]], [(4, 999)])
+        self.assertEqual([run["sample_size"] for run in record["invocations"]], [999])
 
     def test_resume_at_step_2_names_the_outgroup_it_chooses(self):
         self.pipeline("--sample-size", "6", "--seed", "7", "--stop-step", "1")
