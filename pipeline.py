@@ -1099,10 +1099,11 @@ def _probe_version(cmd, conda_env=None, timeout=90):
                 return line.strip()
     return None
 
-def _fasttree_version():
-    """VeryFastTree/FastTree builds disagree on how to report a version; try the usual spellings."""
+def _fasttree_version(double_precision=None):
+    """VeryFastTree/FastTree builds disagree on how to report a version; try the usual spellings.
+    double_precision: as the run builds its trees, so that the builder asked is the one the run uses."""
     try:
-        exe = find_fasttree_executable()
+        exe = find_fasttree_executable(double_precision=double_precision)
     except Exception:
         return None
     for flag in ("--version", "-h"):
@@ -1198,7 +1199,7 @@ def collect_provenance(db_path, args=None):
         "bakta": _probe_version(["bakta", "--version"]),
         "panaroo": _probe_version(["panaroo", "--version"]),
         "mafft": _probe_version(["mafft", "--version"]),
-        "veryfasttree": _fasttree_version(),
+        "veryfasttree": _fasttree_version(getattr(args, "double_precision", None)),
         "datasets": _probe_version(["datasets", "--version"]),
         "gubbins": _probe_version(["run_gubbins.py", "--version"], conda_env=GUBBINS_ENV),
         "ecosim_jar": _ecosim_jar_info(),
@@ -1879,12 +1880,13 @@ def main():
         parser.error(f"EcoSim (step 8) needs its helper programs in '{ecosim_bin}', which does not "
                      "exist. On Linux build them once with `bash tools/build_ecosim_linux.sh`; otherwise set "
                      "ECOSIM_DIR to the folder that holds bin/ (see Configuration in the README)")
-    # And for the tree: a single-precision FastTree cannot build the one step 5 (or 7b) is asked for.
+    # And for the tree: a single-precision FastTree cannot build the one step 5 (or 7b) is asked for. The
+    # search passes such a builder over for one that can, so this stops only a machine that has no other.
     builds_trees = args.start_step <= 5 <= args.stop_step or (
         args.shared_tree is False and args.start_step <= 7 <= args.stop_step)
     if args.double_precision and builds_trees and not args.setup_only:
         try:
-            tree_builder = find_fasttree_executable()
+            tree_builder = find_fasttree_executable(double_precision=True)
         except FileNotFoundError:
             tree_builder = None  # step 5 says so itself
         if tree_builder and double_precision_route(tree_builder) is None:
