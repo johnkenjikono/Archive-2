@@ -248,6 +248,8 @@ class PanarooOutputTest(unittest.TestCase):
         self.work = Path(tmp.name)
         self.species = self.work / "Test_species"
         (self.work / "ecosim.jar").write_text("")
+        # main() refuses a run through step 8 without EcoSim's helper folder, which not every machine has.
+        (self.work / "ecosim" / "bin").mkdir(parents=True)
 
     def main(self, *flags, panaroo=None):
         """With panaroo, runs from step 3: {file name: text} that the fake Panaroo leaves in
@@ -276,6 +278,7 @@ class PanarooOutputTest(unittest.TestCase):
                 mock.patch.object(pipeline, "collect_provenance", return_value={}), \
                 mock.patch.object(pipeline, "make_trees_batch", side_effect=fake_trees), \
                 mock.patch.object(pipeline, "ECOSIM_JAR", str(self.work / "ecosim.jar")), \
+                mock.patch.object(pipeline, "ECOSIM_DIR", str(self.work / "ecosim")), \
                 mock.patch.object(pipeline, "run_ecosim_batch", return_value=(1, 0)):  # one run finished, none failed
             pipeline.main()
 

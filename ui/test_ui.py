@@ -574,13 +574,15 @@ class PipelineRunnerTests(unittest.TestCase):
 
     def test_batch_with_a_failed_row_does_not_report_success(self):
         # The window shows "Finished" for exit code 0, so the real pipeline.py must not give 0 here.
-        # Step 3 in an empty species folder stops at "No GFF3 files" without NCBI or Bakta.
+        # Step 3 in an empty species folder stops at "No GFF3 files" without NCBI or Bakta. Step 3 only:
+        # a run through step 8 is refused before any row where EcoSim's helpers are not built.
         events: queue.Queue = queue.Queue()
         runner = PipelineRunner()
         with tempfile.TemporaryDirectory() as tmp:
             csv_path = Path(tmp) / "species.csv"
             csv_path.write_text("Species Name,Genomes,Notes,Outgroup\nFake alpha,,,\n")
-            values = FormValues(mode="csv", csv_path=str(csv_path), workdir=tmp, threads=1, start_step=3)
+            values = FormValues(mode="csv", csv_path=str(csv_path), workdir=tmp, threads=1, start_step=3,
+                                stop_step=3)
             # An empty PATH folder: the run's tool-version probes find nothing to start.
             with mock.patch.dict(os.environ, {"PATH": tmp}):
                 runner.start(build_command(values, sys.executable, PIPELINE_PY), REPO_ROOT, events)

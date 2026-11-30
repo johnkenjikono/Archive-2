@@ -113,7 +113,8 @@ class RunRecordTest(unittest.TestCase):
     def test_failed_resume_leaves_the_original_settings(self):
         self.pipeline("--sample-size", "6", "--stop-step", "2")
         with self.assertRaises(SystemExit):  # there is no alignment to start step 4 from
-            self.pipeline("--start-step", "4", "--sample-size", "999")
+            # Step 4 only: a run through step 8 is refused before it starts where EcoSim's helpers are not built.
+            self.pipeline("--start-step", "4", "--stop-step", "4", "--sample-size", "999")
         record = self.record()
         self.assertEqual(record["sample_size"], 6)
         self.assertEqual([(run["start_step"], run["sample_size"]) for run in record["invocations"]], [(4, 999)])
