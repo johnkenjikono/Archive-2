@@ -191,6 +191,15 @@ def _genomes(cluster_of):
     return {a: c for a, c in cluster_of.items() if a.startswith(("GCA_", "GCF_"))}
 
 
+def _labelled_ecotypes(metadata_csv):
+    """{accession: ecotype} as a genome_metadata.csv has it, or None when there is no such file to read."""
+    try:
+        with open(metadata_csv, newline="") as f:
+            return {row["accession"]: row["ecotype"] for row in csv.DictReader(f)}
+    except (OSError, KeyError):
+        return None
+
+
 def run_niche_analysis(ecosim_out_dir, species, labeler=label_with_claude, fetcher=fetch_biosamples,
                        memberships=None):
     """Run the whole step on one EcoSim output folder. Returns the association CSV path, or None.
@@ -200,12 +209,16 @@ def run_niche_analysis(ecosim_out_dir, species, labeler=label_with_claude, fetch
     if not membership_csv.exists():
         print(f"No {membership_csv.name} in {out}; skipping niche analysis.")
         return None
-    # An earlier run's files describe other ecotypes: a failure below must not leave them, and the
-    # method tables are only rewritten when other methods are given.
-    for name in (*NICHE_TABLES, "genome_metadata.csv"):
-        (out / name).unlink(missing_ok=True)
     xml_used, ecotype_of = load_membership(membership_csv)
     ecotype_of = _genomes(ecotype_of)
+    outputs = (*NICHE_TABLES, "genome_metadata.csv")
+    if _labelled_ecotypes(out / "genome_metadata.csv") != ecotype_of:
+        # An earlier run's files describe other ecotypes: a failure below must not leave them.
+        for name in outputs:
+            (out / name).unlink(missing_ok=True)
+    # Files for the ecotypes as they are now stay until this run has written its own (see the end): a failed
+    # request to NCBI or Claude must not cost labels that were paid for, differ from one request to the next,
+    # and are read by --adaptml and the interactive tree.
     others = {method: _genomes(load_membership(path)[1]) for method, path in (memberships or {}).items()}
     genomes = set(ecotype_of).union(*others.values())  # usually the same genomes; labelled once either way
     print(f"Niche analysis on {xml_used}: {len(ecotype_of)} genomes"
@@ -221,33 +234,45 @@ def run_niche_analysis(ecosim_out_dir, species, labeler=label_with_claude, fetch
         attrs = meta.get(acc, {})
         columns["host"][acc], columns["niche"][acc] = labels.get(_llm_key(attrs), (UNKNOWN, UNKNOWN))
         columns["country"][acc] = country_and_year(attrs)[0]
-    with open(out / "genome_metadata.csv", "w", newline="") as f:
-        writer = csv.writer(f)
-        writer.writerow(["accession", "ecotype", "host", "niche", "country", "year", *(f"raw_{k}" for k in LLM_FIELDS)])
-        for acc in sorted(ecotype_of):
-            attrs = meta.get(acc, {})
-            writer.writerow([acc, ecotype_of[acc], columns["host"][acc], columns["niche"][acc], columns["country"][acc],
-                             country_and_year(attrs)[1], *(attrs.get(k, "") for k in LLM_FIELDS)])
+    # Written beside the results and moved in together once every table is there, so that neither a
+    # failure above nor one in here leaves a mix of this run's files and an earlier run's.
+    with tempfile.TemporaryDirectory(dir=out, prefix="niche_") as scratch:
+        new = Path(scratch)
+        with open(new / "genome_metadata.csv", "w", newline="") as f:
+            writer = csv.writer(f)
+            writer.writerow(["accession", "ecotype", "host", "niche", "country", "year", *(f"raw_{k}" for k in LLM_FIELDS)])
+            for acc in sorted(ecotype_of):
+                attrs = meta.get(acc, {})
+                writer.writerow([acc, ecotype_of[acc], columns["host"][acc], columns["niche"][acc], columns["country"][acc],
+                                 country_and_year(attrs)[1], *(attrs.get(k, "") for k in LLM_FIELDS)])
 
+        with open(new / "ecotype_niche_association.csv", "w", newline="") as f:
+            writer = csv.writer(f)
+            writer.writerow(["variable", "ecotype_file", "genomes_with_data", "ecotypes", "categories",
+                             "chi2", "cramers_v", "permutation_p"])
+            for variable, category_of in columns.items():
+                write_crosstab(new / f"ecotype_x_{variable}.csv", ecotype_of, category_of)
+                stats = association(ecotype_of, category_of)
+                writer.writerow([variable, xml_used, *stats])
+                print(f"  {variable}: n={stats[0]}, V={stats[4]}, p={stats[5]}")
+        if others:
+            write_method_association(new, {"ecosim": ecotype_of, **others}, columns)
+        for name in outputs:
+            if (new / name).exists():
+                (new / name).replace(out / name)
+            else:  # the method tables, without other methods: an earlier run's hold statistics of its own labels
+                (out / name).unlink(missing_ok=True)
     assoc_path = out / "ecotype_niche_association.csv"
-    with open(assoc_path, "w", newline="") as f:
-        writer = csv.writer(f)
-        writer.writerow(["variable", "ecotype_file", "genomes_with_data", "ecotypes", "categories",
-                         "chi2", "cramers_v", "permutation_p"])
-        for variable, category_of in columns.items():
-            write_crosstab(out / f"ecotype_x_{variable}.csv", ecotype_of, category_of)
-            stats = association(ecotype_of, category_of)
-            writer.writerow([variable, xml_used, *stats])
-            print(f"  {variable}: n={stats[0]}, V={stats[4]}, p={stats[5]}")
     print(f"Saved {assoc_path}")
     if others:
-        write_method_association(out, {"ecosim": ecotype_of, **others}, columns)
+        print(f"Saved {out / 'method_niche_association.csv'}")
     return assoc_path
 
 
 def write_method_association(out, clusters, columns):
     """Each delimitation's clusters against each variable, side by side (method_niche_association.csv),
-    and the counts behind them (method_niche_crosstab.csv). clusters: {method: {accession: cluster}}."""
+    and the counts behind them (method_niche_crosstab.csv), written into out.
+    clusters: {method: {accession: cluster}}."""
     out = Path(out)
     with open(out / "method_niche_association.csv", "w", newline="") as f, \
             open(out / "method_niche_crosstab.csv", "w", newline="") as g:
@@ -264,7 +289,6 @@ def write_method_association(out, clusters, columns):
             niche = association(cluster_of, columns["niche"])
             print(f"  {method}: {len(set(cluster_of.values()))} clusters over {len(cluster_of)} genomes; "
                   f"niche n={niche[0]}, V={niche[4]}, p={niche[5]}")
-    print(f"Saved {out / 'method_niche_association.csv'}")
     return out / "method_niche_association.csv"
 
 
