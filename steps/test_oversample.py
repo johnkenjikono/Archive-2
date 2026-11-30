@@ -12,6 +12,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from Bio import Phylo
+
 import pipeline
 from pipeline import oversampled_size, run_tree_pipeline
 from steps.dedup_clones import trim_representatives
@@ -167,6 +169,84 @@ class RowOrderTest(unittest.TestCase):
     def test_same_genomes_in_another_row_order_give_the_same_sample(self):
         names = sorted(self.SEQS)
         self.assertEqual(self.run_step_4(names), self.run_step_4(names[::-1]))
+
+
+def first_rows_tree(final_folder, tree_folder, max_sequences_per_run=300, **_):
+    """Stands in for make_trees_batch, VeryFastTree left out: a star tree per FASTA on its first
+    max_sequences_per_run rows, which is all the real one builds on."""
+    Path(tree_folder).mkdir(parents=True, exist_ok=True)
+    for fasta in Path(final_folder).glob("*.fasta"):
+        tree = "(" + ",".join(f"{name}:1" for name in fasta_ids(fasta)[:max_sequences_per_run]) + ");\n"
+        (Path(tree_folder) / f"{fasta.stem}_tree.nwk").write_text(tree)
+
+
+def tree_leaves(path):
+    return sorted(leaf.name for leaf in Phylo.read(path, "newick").get_terminals())
+
+
+class TreeLimitTest(unittest.TestCase):
+    """The tree builder takes the first TREE_SEQ_CAP rows of the sorted FASTA and no more, while steps 7-9
+    went on with every row. The genomes past the limit stayed in the rarefaction FASTAs and the clone map
+    and got no ecotype, and since step 4 puts the rows in name order they were the highest accessions."""
+
+    # Eight distinct genomes and a clone of the first, against a limit of 5 sequences (the root and 4 others).
+    SEQS = {"outgroup": "AAAAAAAAAA", **{f"GCA_00000000{i}.1": f"{i:04b}".replace("0", "CA").replace("1", "GT") + "TT"
+                                         for i in range(1, 9)}}
+    SEQS["GCA_000000009.1"] = SEQS["GCA_000000001.1"]
+    HEADER = ("FT   feature         1..4\nFT                   /label=geneA.aln\n"
+              "FT   feature         5..10\nFT                   /label=geneB.aln\n")
+
+    def run_steps(self, stop_step=7, dedup=True, seed=42):
+        """Real steps 4 to stop_step with the tree limit at 5; returns the folder they ran in."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name)
+        alignment = base / "core_gene_alignment.aln"
+        alignment.write_text("".join(f">{name}\n{seq}\n" for name, seq in self.SEQS.items()))
+        (base / "core_alignment_header.embl").write_text(self.HEADER)
+        with mock.patch.object(pipeline, "TREE_SEQ_CAP", 5), \
+                mock.patch.object(pipeline, "make_trees_batch", side_effect=first_rows_tree), \
+                contextlib.redirect_stdout(io.StringIO()):
+            run_tree_pipeline(str(alignment), 4, "outgroup", str(base), threads=1, dedup=dedup, stop_step=stop_step,
+                              gene_counts=[1], replicates=1, seed=seed)
+        return base
+
+    def genomes_in(self, base):
+        """The genomes in the rooted tree, in the full core genome's FASTA for EcoSim and in the clone map
+        (None without one)."""
+        clone_map = base / "ecosim_output_core_gene_alignment" / "clone_groups.csv"
+        return (tree_leaves(base / "rerooted_trees" / "core_gene_alignment.nwk"),
+                sorted(fasta_ids(base / "rarefaction_fastas_core_gene_alignment" / "full_core_genome.fasta")),
+                sorted(set(clone_map_members(clone_map).values())) if clone_map.exists() else None)
+
+    def test_a_run_that_goes_on_to_ecosim_is_cut_to_the_limit_before_the_tree(self):
+        tree, fasta, representatives = self.genomes_in(self.run_steps())
+        self.assertEqual(len(tree), 5)
+        self.assertIn("outgroup", tree)
+        self.assertEqual(fasta, tree)  # it held all nine, four of them without a leaf in the tree
+        self.assertEqual(representatives, tree)
+
+    def test_the_cut_is_the_seeded_pick_and_not_the_first_rows_by_name(self):
+        picks = {seed: self.genomes_in(self.run_steps(seed=seed))[0] for seed in range(1, 7)}
+        self.assertEqual(self.genomes_in(self.run_steps(seed=1))[0], picks[1])
+        self.assertGreater(len({tuple(pick) for pick in picks.values()}), 1)
+
+    def test_a_dropped_representative_takes_its_clones_out_of_the_clone_map(self):
+        base = self.run_steps()
+        members = clone_map_members(base / "ecosim_output_core_gene_alignment" / "clone_groups.csv")
+        tree = tree_leaves(base / "rerooted_trees" / "core_gene_alignment.nwk")
+        self.assertEqual(sorted(set(members.values())), tree)
+        self.assertEqual("GCA_000000009.1" in members, "GCA_000000001.1" in tree)
+
+    def test_without_dedup_the_run_is_cut_to_the_limit_too(self):
+        # --no-dedup leaves no clone map for the pick to rewrite.
+        tree, fasta, representatives = self.genomes_in(self.run_steps(dedup=False))
+        self.assertEqual((len(tree), fasta, representatives), (5, tree, None))
+
+    def test_a_run_that_stops_at_the_tree_keeps_every_genome(self):
+        base = self.run_steps(stop_step=6)
+        self.assertEqual(tree_leaves(base / "rerooted_trees" / "core_gene_alignment.nwk"),
+                         sorted(set(self.SEQS) - {"GCA_000000009.1"}))
 
 
 class CommandLineTest(unittest.TestCase):

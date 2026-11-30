@@ -450,7 +450,8 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
                       keep=None, full_core=True, gene_counts=None, replicates=20, each_gene=False,
                       stop_step=10, mask_recombination=False, shared_tree=None, sample_size=None, seed=42,
                       gmyc=False, med=False, treecluster=None, mptp=False, fastbaps=False):
-    """sample_size: after collapsing clones, randomly trim to this many representatives (None keeps them all)."""
+    """sample_size: after collapsing clones, randomly trim to this many representatives (None keeps them all,
+    up to the TREE_SEQ_CAP sequences that a run going on to EcoSim is held to)."""
     keep = DEFAULT_KEEP if keep is None else keep
     # Steps 8-10 only read files under base_dir; the alignment path just names them.
     if start_step <= 7 and not os.path.exists(input_fasta):
@@ -495,7 +496,8 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
     plots_out_dir = os.path.join(ecosim_out_dir, "ecotype_plots")
     # Step 5's tree with FastTree support values, for ecotype support in step 9.
     support_tree = os.path.join(ecosim_out_dir, "full_core_tree_support.nwk")
-    # A run stopping at the tree is not fed to EcoSim, so it is built on every genome rather than the first TREE_SEQ_CAP.
+    # A run stopping at the tree is not fed to EcoSim, so it is built on every genome. Any other is cut to
+    # TREE_SEQ_CAP sequences in step 4, before the tree builder can leave out rows of its own accord.
     tree_cap = None if stop_step <= 6 else TREE_SEQ_CAP
 
     os.makedirs(temp_tree_rdy, exist_ok=True)
@@ -550,10 +552,18 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
             if collapse_identical_sequences(sorted_fasta, sorted_fasta, clone_map_path, outgroup_id,
                                             threshold=clone_threshold) is None:
                 sys.exit(1)
-            if sample_size is not None:
-                trim_representatives(sorted_fasta, clone_map_path, sample_size, outgroup_id, seed)
         else:
             _cleanup(clone_map_path, "stale clone map")
+        # 4c. The tree builder takes the first tree_cap rows and no more, and the rows are now in name order.
+        # Left to it, a larger set loses its highest accessions from the tree while the rarefaction FASTAs and
+        # the clone map keep them, and those genomes reach EcoSim and get no ecotype. So whatever the options,
+        # a run that goes on to EcoSim is held to that limit here, by the same seeded pick.
+        limits = [(sample_size, "--sample-size")] if dedup and sample_size is not None else []
+        if tree_cap is not None:
+            limits.append((tree_cap - 1, "the tree step's limit of"))
+        if limits:
+            size, limit = min(limits)
+            trim_representatives(sorted_fasta, clone_map_path, size, outgroup_id, seed, limit=limit)
         # Steps 5 and 7b reuse cached trees whose leaves match, and masking changes the
         # sequences but not the leaves, so drop trees built on the other kind of alignment.
         was_masked = os.path.exists(masking_csv)
@@ -1532,7 +1542,8 @@ def main():
                         help="Step to start at (1=Download, 2=Bakta, 3=Panaroo, 4=Sort+Dedup, 5=FastTree, 6=Reroot, 7=Rarefaction, 8=EcoSim, 9=Parse, 10=Plot)")
     parser.add_argument("--stop-step", type=int, default=10, choices=range(1, 11),
                         help="Last step to run (default: 10). Stopping at 6 or earlier builds the tree on every "
-                             "genome, not just the first 300 EcoSim gets (e.g. --sample-size 890 --stop-step 6)")
+                             "genome, not just the 300 sequences (the root and a seeded random pick of the others) "
+                             "that step 4 keeps for EcoSim (e.g. --sample-size 890 --stop-step 6)")
     parser.add_argument("--no-dedup", action="store_true",
                         help="Keep every genome instead of collapsing clones in step 4")
     parser.add_argument("--clone-threshold", type=float, default=DEFAULT_CLONE_THRESHOLD,
