@@ -25,6 +25,9 @@ OUTGROUP_STEM = "outgroup"  # download_outgroup.py saves the outgroup genome as 
 # species, so a ladder from near-clonal lineages (0.001) to deep within-species splits (0.03).
 TREECLUSTER_LADDER = (0.001, 0.003, 0.01, 0.03)
 
+# What run_popcogent needs set: the PopCOGenT checkout (its src/PopCOGenT folder), mugsy, mugsyenv.sh and Infomap.
+POPCOGENT_VARIABLES = ("POPCOGENT_DIR", "MUGSY_PATH", "MUGSY_ENV", "INFOMAP_PATH")
+
 FASTBAPS_R = """
 args <- commandArgs(trailingOnly = TRUE)
 suppressMessages(library(fastbaps))
@@ -208,7 +211,7 @@ def run_popcogent(genomes, out_dir, threads=8):
     and POPCOGENT_ENV if its conda env is not named PopCOGenT.
     """
     membership = _fresh(out_dir, "popcogent")
-    env = {k: os.environ.get(k) for k in ("POPCOGENT_DIR", "MUGSY_PATH", "MUGSY_ENV", "INFOMAP_PATH")}
+    env = {k: os.environ.get(k) for k in POPCOGENT_VARIABLES}
     missing = [k for k, v in env.items() if not v]
     if missing:
         raise RuntimeError(f"set {', '.join(missing)} (see the PopCOGenT README for installing it)")

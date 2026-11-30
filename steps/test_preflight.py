@@ -157,6 +157,72 @@ class ClaudeCredentialTest(unittest.TestCase):
         self.assertTrue((self.work / "Other_species" / "input").is_dir())
 
 
+POPCOGENT_SETUP = dict.fromkeys(("POPCOGENT_DIR", "MUGSY_PATH", "MUGSY_ENV", "INFOMAP_PATH"), "/not/used")
+
+
+class DelimitationToolTest(unittest.TestCase):
+    """The other delimitation methods only warn when their tool is missing, at the step that runs it: after
+    the annotation, and for PopPUNK and PopCOGenT just before the genomes they need are deleted. Whether a
+    method can run is settled before step 1."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.work = Path(tmp.name)
+        (self.work / "ecosim" / "bin").mkdir(parents=True)  # a run through step 8 is refused without EcoSim's helpers
+
+    def run_pipeline(self, *flags, steps, installed=(), variables=None):
+        """main() with only the programs in `installed` on PATH and the PopCOGenT variables in `variables` set."""
+        environment = {name: value for name, value in os.environ.items() if name not in POPCOGENT_SETUP}
+        with mock.patch("shutil.which", lambda program, *_, **__: f"/stand-in/{program}" if program in installed else None), \
+                mock.patch.dict(os.environ, {**environment, **(variables or {})}, clear=True), \
+                mock.patch.object(pipeline, "ECOSIM_DIR", str(self.work / "ecosim")):
+            return run_main("--species", "Toy species", "--workdir", self.work, "--no-auto-outgroup",
+                            "--outgroup-id", "outgroup", "--start-step", steps[0], "--stop-step", steps[1], *flags,
+                            tools=Tools(*installed))
+
+    def started(self):
+        return (self.work / "Toy_species").exists()
+
+    def test_a_method_whose_program_is_missing_is_refused_before_the_run(self):
+        for flag, program, steps in (("--treecluster", "TreeCluster.py", (6, 6)), ("--mptp", "mptp", (6, 6)),
+                                     ("--fastbaps", "Rscript", (6, 6)), ("--poppunk", "poppunk", (2, 2)),
+                                     ("--gmyc", "Rscript", (8, 8))):
+            with self.subTest(flag):
+                code, out = self.run_pipeline(flag, steps=steps)
+                self.assertEqual(code, 2, out)
+                self.assertIn(flag, out)
+                self.assertIn(program, out)
+                self.assertFalse(self.started())
+
+    def test_popcogent_without_its_variables_is_refused_before_the_run(self):
+        code, out = self.run_pipeline("--popcogent", steps=(2, 2), variables={"POPCOGENT_DIR": "/not/used"})
+        self.assertEqual(code, 2, out)
+        for unset in ("MUGSY_PATH", "MUGSY_ENV", "INFOMAP_PATH"):
+            self.assertIn(unset, out)
+        self.assertFalse(self.started())
+
+    def test_a_method_whose_program_is_there_starts_the_run(self):
+        # Each run then stops at its first step for want of input, which is after the check.
+        for flag, program, steps in (("--treecluster", "TreeCluster.py", (6, 6)), ("--mptp", "mptp", (6, 6)),
+                                     ("--fastbaps", "Rscript", (6, 6)), ("--poppunk", "poppunk", (2, 2)),
+                                     ("--gmyc", "Rscript", (8, 8))):
+            with self.subTest(flag):
+                code, out = self.run_pipeline(flag, steps=steps, installed=(program,))
+                self.assertNotEqual(code, 2, out)
+                self.assertTrue(self.started())
+        code, out = self.run_pipeline("--popcogent", steps=(2, 2), variables=POPCOGENT_SETUP)
+        self.assertNotEqual(code, 2, out)
+
+    def test_a_method_is_not_checked_when_its_step_is_not_in_the_run(self):
+        code, out = self.run_pipeline("--gmyc", steps=(9, 9))  # GMYC runs in step 8
+        self.assertNotEqual(code, 2, out)
+        code, out = self.run_pipeline("--poppunk", "--popcogent", steps=(1, 1))  # they run in step 2
+        self.assertNotEqual(code, 2, out)
+        code, out = run_main("--species", "Other species", "--workdir", self.work, "--setup-only", "--mptp", "--gmyc")
+        self.assertEqual(code, 0, out)
+
+
 class WorkdirPathTest(unittest.TestCase):
     """Panaroo runs cd-hit and MAFFT through unquoted shell commands, so it fails under a path with a space."""
 

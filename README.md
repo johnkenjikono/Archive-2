@@ -405,7 +405,7 @@ modal volume get ecotype-results Treponema_pallidum/ecosim_output_core_gene_alig
 
 After a disconnect the per-row lines are never printed, and no file lists which rows finished. What the containers had written is still in the volume, which Modal saves every few seconds: a species that finished has an `ecotype_summary.csv` in its results folder (`modal volume ls ecotype-results <Species_name>/ecosim_output_core_gene_alignment`), and the Modal dashboard shows which containers succeeded. Running the same CSV again starts every row at step 1, the finished ones included. Genomes that already have a Bakta annotation in the volume are not annotated again, so a species cut off during annotation loses little, while one that had got past Panaroo, or had finished, is redone in full.
 
-Some optional analyses do not work on Modal. No Anthropic key reaches the container, so a run with `--niche` or `--adaptml` stops as soon as it starts, and `--papers` writes its tables without the Claude summaries. R and the delimitation tools that are not in `environment.yml` are not in the image either: `--gmyc`, `--fastbaps`, `--treecluster`, `--mptp`, `--poppunk` and `--popcogent` print a warning and write nothing, and the run still ends as a success. Use a local run for those. `--niche` and `--papers` can also be run on your own computer afterwards, on the results you download (see [Running steps on their own](#running-steps-on-their-own)).
+Some optional analyses do not work on Modal. No Anthropic key reaches the container, so a run with `--niche` or `--adaptml` stops as soon as it starts, and `--papers` writes its tables without the Claude summaries. R and the delimitation tools that are not in `environment.yml` are not in the image either, so a run with `--gmyc`, `--fastbaps`, `--treecluster`, `--mptp`, `--poppunk` or `--popcogent` stops as soon as it starts too. Use a local run for those. `--niche` and `--papers` can also be run on your own computer afterwards, on the results you download (see [Running steps on their own](#running-steps-on-their-own)).
 
 ### Resuming
 
@@ -491,6 +491,8 @@ Other delimitation methods, beside EcoSim (steps/delimitation.py; output in <spe
 ```
 
 `--niche` and `--adaptml` need an Anthropic credential: `ANTHROPIC_API_KEY`, set in the shell or in a `.env` file in the repository folder. The pipeline looks for it when it starts and stops at once without one, instead of finding out after step 10. `--papers` only prints a warning, because its BioProject and paper tables are written without the summaries.
+
+The other delimitation methods are checked at the start in the same way, each only when the step that runs it is in the run: `--poppunk` needs `poppunk` and `--popcogent` its four variables (step 2), `--treecluster` needs `TreeCluster.py`, `--mptp` needs `mptp` and `--fastbaps` needs `Rscript` (step 6), and `--gmyc` needs `Rscript` with `ape` and `splits` (step 8). A run that asks for a method whose tool is missing stops at once, rather than print one warning when it reaches that step, hours in: for the two step-2 methods the genomes they need are deleted straight after.
 
 Each method writes `<method>_membership.csv` in `ecotype_membership.csv`'s columns. TreeCluster writes one
 file per threshold (`treecluster_t0.01_membership.csv`). With `--niche`, every method's clusters are tested
