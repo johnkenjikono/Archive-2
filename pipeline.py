@@ -460,10 +460,12 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
                       clone_threshold=DEFAULT_CLONE_THRESHOLD,
                       keep=None, full_core=True, gene_counts=None, replicates=20, each_gene=False,
                       stop_step=10, mask_recombination=False, shared_tree=None, sample_size=None, seed=42,
-                      gmyc=False, med=False, treecluster=None, mptp=False, fastbaps=False):
+                      gmyc=False, med=False, treecluster=None, mptp=False, fastbaps=False, step_done=None):
     """sample_size: after collapsing clones, randomly trim to this many representatives (None keeps them all,
-    up to the TREE_SEQ_CAP sequences that a run going on to EcoSim is held to)."""
+    up to the TREE_SEQ_CAP sequences that a run going on to EcoSim is held to).
+    step_done: called with the number of step 4, 6, 7 or 8 once this run has applied that step's settings."""
     keep = DEFAULT_KEEP if keep is None else keep
+    step_done = step_done or (lambda step: None)
     # Steps 8-10 only read files under base_dir; the alignment path just names them.
     if start_step <= 7 and not os.path.exists(input_fasta):
         print(f" Error: Input fasta '{input_fasta}' does not exist.")
@@ -600,6 +602,7 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
         elif was_masked:
             for name in ("recombination_masking.csv", "recombination_predictions.gff", "recombination_per_branch.tsv"):
                 _cleanup(os.path.join(ecosim_out_dir, name), f"{name} from an earlier masked run")
+        step_done(4)
     else:
         print("--- Skipping Step 4: Using existing sorted FASTA ---")
         if os.path.exists(masking_csv):
@@ -676,6 +679,7 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
                     run()
                 except Exception as exc:
                     print(f"Warning: {name} failed: {exc}", file=sys.stderr)
+        step_done(6)
 
     if _stopped_after(6, stop_step):
         print(f"Rooted tree: {rerooted_tree}\nUnrooted tree with support values: {support_tree}")
@@ -756,6 +760,8 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
     else:
         print("\n--- Skipping Step 7: Using existing rarefaction FASTAs"
               f"{'' if shared_tree else ' and trees'} ---")
+    if start_step <= 7:
+        step_done(7)
     if _stopped_after(7, stop_step):
         return
 
@@ -832,6 +838,7 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
                         outgroup=_outgroup_leaf(rerooted_tree, outgroup_id), clone_map=clone_map_path)
             except Exception as exc:
                 print(f"Warning: MED failed: {exc}", file=sys.stderr)
+        step_done(8)  # what the step's settings govern (GMYC, MED) has been run, whatever EcoSim did
         if failed:
             # Going on would delete the inputs the failed runs need and summarise a partial set as the result.
             # A run can fail the same way every time (EcoSim throws an exception on some small trees), so the
@@ -1144,13 +1151,25 @@ def collect_provenance(db_path, args=None):
         **_delimitation_versions(args),
     }
 
-def write_run_parameters(base_dir, species_name, outgroup_name, args, started=None):
+# The settings each step works from, by their names in run_parameters.json. Step 1's (sample_size, seed,
+# oversample) are not listed: a run that includes step 1 starts the record anew. See _record_step_settings.
+STEP_SETTINGS = {
+    2: ("db", "bakta_db", "ani", "poppunk", "popcogent"),
+    4: ("no_dedup", "clone_threshold", "mask_recombination", "outgroup_id"),
+    6: ("treecluster", "mptp", "fastbaps"),
+    7: ("gene_counts", "replicates", "each_gene", "no_full_core", "shared_tree"),
+    8: ("gmyc", "med"),
+}
+
+def write_run_parameters(base_dir, species_name, outgroup_name, args, started=None, new_record=False):
     """Record the settings and what was kept, so a results folder explains itself.
 
     A run from step 1 starts the record. A resume is added to its "invocations" list instead, with
     its own start_step and stop_step: replacing the record would put the resume's defaults where
-    the sample size, seed and clone threshold of the run it resumes are.
+    the sample size, seed and clone threshold of the run it resumes are. The settings of a step that
+    the resume runs again are moved to the top as that step finishes (_record_step_settings).
     started is when the invocation began, for a caller that gets here later than that.
+    new_record: start the record with this invocation although it does not begin at step 1.
     """
     params = {
         "species": species_name,
@@ -1170,7 +1189,7 @@ def write_run_parameters(base_dir, species_name, outgroup_name, args, started=No
     }
     path = Path(base_dir) / "run_parameters.json"
     record = params
-    if args.start_step > 1:
+    if args.start_step > 1 and not new_record:
         try:
             earlier = json.loads(path.read_text())
         except (OSError, ValueError):
@@ -1180,6 +1199,37 @@ def write_run_parameters(base_dir, species_name, outgroup_name, args, started=No
             record = earlier
     with open(path, "w") as f:
         json.dump(record, f, indent=2)
+
+def _record_step_settings(base_dir, step):
+    """Once a resume has run a step again, put the settings that step worked from at the top of run_parameters.json.
+
+    The top is the record of what the data in the folder was made with. A resume leaves it alone, which is
+    right for the steps it skips (the sample size and seed of step 1, say) and wrong for a step it reruns
+    with other settings: after "--start-step 4 --mask-recombination" every result is from the masked
+    alignment. Called as each step finishes, so a resume that fails changes nothing for the steps it
+    never completed.
+    """
+    path = Path(base_dir) / "run_parameters.json"
+    try:
+        record = json.loads(path.read_text())
+        latest = record["invocations"][-1]  # this invocation: write_run_parameters added it
+    except (OSError, ValueError, LookupError, TypeError):
+        return  # no resume on record: the invocation that started the record has its settings at the top
+    record.update({name: latest[name] for name in STEP_SETTINGS.get(step, ()) if name in latest})
+    with open(path, "w") as f:
+        json.dump(record, f, indent=2)
+
+def _genomes_step_1_did_not_draw(base_dir, input_dir):
+    """True if input/ holds genomes other than the ones step 1 drew (sampled_accessions.json; the outgroup
+    aside). They were put there for this run, as the window's Local genome folder mode does, so a start at
+    step 2 is then a new run of the folder and not the resume of an earlier one. False without genomes."""
+    try:
+        drawn = {accession[4:] for accession in
+                 json.loads((Path(base_dir) / "sampled_accessions.json").read_text())["accessions"]}
+    except (OSError, ValueError, LookupError, TypeError):
+        drawn = set()  # step 1 has not run in this folder
+    genomes = {fasta.stem[4:] for fasta in find_fasta_files(Path(input_dir)) if fasta.stem != "outgroup"}
+    return bool(genomes - drawn)
 
 def _kept_by_an_earlier_run(base_dir, item):
     """True if run_parameters.json lists item among the outputs an earlier invocation in this folder kept.
@@ -1232,7 +1282,8 @@ def run_pipeline_for_species(species_name, outgroup_name, args):
         process_species_genome(species_name, oversampled_size(args.sample_size, args.oversample), str(input_dir), args.seed)
     # Once the genomes are here, not before: a rerun that cannot download its sample has exited above and
     # leaves the earlier run's record with the earlier run's results.
-    write_run_parameters(base_dir, species_name, outgroup_name, args, started)
+    write_run_parameters(base_dir, species_name, outgroup_name, args, started,
+                         new_record=args.start_step == 2 and _genomes_step_1_did_not_draw(base_dir, input_dir))
     if _stopped_after(1, args.stop_step):
         return
 
@@ -1339,6 +1390,7 @@ def run_pipeline_for_species(species_name, outgroup_name, args):
                     print(f"Warning: {name} failed: {exc}", file=sys.stderr)
         if "genomes" not in args.keep:
             _cleanup(input_dir, "input genomes")
+        _record_step_settings(base_dir, 2)
     if _stopped_after(2, args.stop_step):
         return
 
@@ -1447,6 +1499,7 @@ def run_pipeline_for_species(species_name, outgroup_name, args):
             treecluster=args.treecluster,
             mptp=args.mptp,
             fastbaps=args.fastbaps,
+            step_done=lambda step: _record_step_settings(base_dir, step),
         )
         # Steps 4-7 read the alignment, so keep it for a run that stopped before step 8. The run that gets
         # through step 8 deletes it, resumed or not; a re-plot (start step 9 or 10) leaves it as it found it.
