@@ -450,6 +450,10 @@ def _draws_without_a_tree(fasta_dir, tree_dir):
             missing.append(fasta.stem)
     return missing
 
+def _count_sequences(fasta_path):
+    with open(fasta_path) as handle:
+        return sum(1 for _ in SimpleFastaParser(handle))
+
 def _sampled_genome(alignment_path, accession):
     """The alignment record an accession names, matched as steps 4-6 match the root; None if it was not sampled."""
     with open(alignment_path) as handle:
@@ -513,7 +517,8 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
     # Step 5's tree with FastTree support values, for ecotype support in step 9.
     support_tree = os.path.join(ecosim_out_dir, "full_core_tree_support.nwk")
     # A run stopping at the tree is not fed to EcoSim, so it is built on every genome. Any other is cut to
-    # TREE_SEQ_CAP sequences in step 4, before the tree builder can leave out rows of its own accord.
+    # TREE_SEQ_CAP sequences in step 4, before the tree builder can leave out rows of its own accord, and is
+    # refused below if it starts after step 4 on a larger set that it would build a tree on.
     tree_cap = None if stop_step <= 6 else TREE_SEQ_CAP
 
     os.makedirs(temp_tree_rdy, exist_ok=True)
@@ -537,6 +542,14 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
     if 5 <= start_step <= 7 and gone(sorted_fasta):
         missing = (f"the sorted alignment {sorted_fasta} is missing (a run that finishes deletes "
                    f"pipeline_temp_{species_name}/). Start at step 4.")
+    elif tree_cap is not None and (start_step == 5 or start_step in (6, 7) and not shared_tree) \
+            and _count_sequences(sorted_fasta) > tree_cap:
+        # Step 4 cuts a run for EcoSim to tree_cap sequences. It keeps every genome in a run that stops at
+        # step 6 or earlier, and on the sorted FASTA of such a run the tree builder (step 5, or step 7b for
+        # per-draw trees) would take the first tree_cap rows and leave the others out of the tree only.
+        missing = (f"the sorted alignment {sorted_fasta} holds more than the {tree_cap} sequences a tree is built "
+                   "on in a run that goes on to EcoSim (the run that wrote it stopped at step 6 or earlier, "
+                   "which keeps every genome). Start at step 4, which cuts the set to that size by the seeded pick.")
     elif start_step == 6 and gone(unrooted_tree):
         missing = f"the unrooted tree {unrooted_tree} is missing. Start at step 4 or 5."
     elif start_step == 7 and gone(rerooted_tree):
