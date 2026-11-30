@@ -59,6 +59,15 @@ class InteractiveTreeDataTest(unittest.TestCase):
         (self.folder.parent / "run_parameters.json").write_text('{"outgroup": "Listeria innocua"}')
         self.assertIn("Rooted with outgroup Listeria innocua;", tree_data(self.folder)["subtitle"])
 
+    def test_subtitle_names_the_root_leaf_of_a_result_not_rooted_on_the_downloaded_outgroup(self):
+        # The record names the genome the pipeline calls "outgroup". A result rooted on another leaf
+        # (--outgroup-id, a type strain) must not carry that name.
+        write_run(self.folder)
+        (self.folder.parent / "run_parameters.json").write_text('{"outgroup": "Listeria innocua"}')
+        xml = self.folder / FULL_CORE_XML
+        xml.write_text(xml.read_text().replace('<outgroup value="outgroup"/>', '<outgroup value="c2"/>'))
+        self.assertIn("Rooted with outgroup c2;", tree_data(self.folder)["subtitle"])
+
     def test_overview_row_counts_unique_sequences_and_expanded_genomes(self):
         write_run(self.folder)
         row = self.row(tree_data(self.folder), 1)
@@ -115,6 +124,18 @@ class InteractiveTreeDataTest(unittest.TestCase):
         self.assertEqual(data["gene_counts"], [])
         self.assertIsNone(self.row(data, 1)["support"])
 
+    def test_clade_support_is_only_used_with_the_full_core_tree(self):
+        # Step 9 computes it for the full core result only, so beside any other XML it is an earlier run's.
+        write_run(self.folder)
+        (self.folder / "ecotype_tree_support.csv").write_text("ecotype,size,is_clade,sh_support\n1,2,True,0.268\n")
+        data = tree_data(self.folder)
+        self.assertEqual(self.row(data, 1)["sh"], "0.268")
+        self.assertEqual(data["tips"][0]["support"], "0.268")
+        (self.folder / FULL_CORE_XML).rename(self.folder / "core_g20_t1_results.xml")
+        data = tree_data(self.folder)
+        self.assertEqual(self.row(data, 1)["sh"], "")
+        self.assertEqual({tip["support"] for tip in data["tips"]}, {""})
+
     def test_strain_keeps_clones_and_environmental_metadata(self):
         write_run(self.folder)
         tip = tree_data(self.folder)["tips"][0]
@@ -122,6 +143,19 @@ class InteractiveTreeDataTest(unittest.TestCase):
         clone = next(g for g in tip["genomes"] if g["accession"] == "a2")
         self.assertEqual((clone["host"], clone["niche"], clone["country"], clone["year"]),
                          ("cow", "soil", "Peru", "2001"))
+
+    def test_text_in_the_data_cannot_end_or_hide_the_script_block(self):
+        # In a script block, "<!--" and then "<script" make a browser ignore the closing tag, which leaves
+        # a page without a tree; "</script>" would close it early. So no "<" goes into the page as it is.
+        write_run(self.folder)
+        (self.folder / "genome_sources.csv").write_text(
+            "accession,ecotype,bioproject,bioproject_title,submitter,pmids\n"
+            "a,1,PRJNA1,<!--,Lab,\nb,1,PRJNA1,uses <script> tags,</script>,\n")
+        page = write_interactive_tree(self.folder).read_text()
+        self.assertNotIn("<", re.search(r"const DATA = (.*);\n", page).group(1))
+        first, second = (tip["genomes"][0] for tip in tree_data(self.folder)["tips"][:2])
+        self.assertEqual(first["bioproject_title"], "<!--")
+        self.assertEqual((second["bioproject_title"], second["submitter"]), ("uses <script> tags", "</script>"))
 
     def test_title_names_species_genomes_and_ecotypes(self):
         write_run(self.folder)

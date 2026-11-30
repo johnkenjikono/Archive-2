@@ -114,7 +114,7 @@ Bakta needs a reference database to name genes. This is the largest download.
 bakta_db download --output ~/bakta_db --type light  # smaller, good for a first test
 ```
 
-When it finishes, the database is in `~/bakta_db/db` (or `~/bakta_db/db-light`). **Remember this path.** You give the `db` or `db-light` folder to the pipeline, not `bakta_db` itself.
+When it finishes, the database is in `~/bakta_db/db-light` (the full database, downloaded without `--type light`, goes to `~/bakta_db/db`). **Remember this path.** You give the `db-light` or `db` folder to the pipeline, not `bakta_db` itself.
 
 ### 4. Activate the environment (every new terminal)
 
@@ -137,7 +137,7 @@ python ui/ui.py
 
 1. Set **Start mode** to **Species name**.
 2. Species: `Treponema pallidum`. Outgroup: `Treponema paraluiscuniculi`.
-3. **Bakta database folder**: click Browse and choose `~/bakta_db/db` (or `db-light`).
+3. **Bakta database folder**: click Browse and choose `~/bakta_db/db-light` (or `db`, if you downloaded the full database).
 4. **Sample size**: `10`.
 5. Click **Run pipeline**. The log scrolls as each step runs. **Stop** ends the run and keeps what was written.
 
@@ -148,7 +148,7 @@ python pipeline.py \
   --species "Treponema pallidum" \
   --outgroup "Treponema paraluiscuniculi" \
   --sample-size 10 \
-  --db ~/bakta_db/db \
+  --db ~/bakta_db/db-light \
   --threads 8
 ```
 
@@ -170,7 +170,7 @@ Start with these:
 |---|---|
 | `ecotype_plots/full_core_genome_results.png` | The tree with each ecotype in its own color. This is the main figure |
 | `ecotype_plots/full_core_genome_results_pie.png` | How many genomes fall in each ecotype |
-| `ecotype_summary.csv` | Ecotype count for every replicate, including the full core genome |
+| `ecotype_summary.csv` | Ecotype count for every replicate, including the full core genome. `fit_ok` is `False` for a run EcoSim could not fit: do not read its count as an estimate |
 | `rarefaction_by_gene_count.csv` | How the count changes with 1, 4, 6, 20, 100 genes. Stable numbers mean a trustworthy estimate |
 | `ecotype_membership.csv` | Which genome belongs to which ecotype |
 
@@ -185,7 +185,7 @@ Open the CSVs in Excel, Numbers or LibreOffice. The full list of files is under 
 
 ### If something goes wrong
 
-Read the last red or error line of the log, then look it up in [Troubleshooting](#troubleshooting). The most common causes are: environment not activated (step 4), `--db` pointing at `bakta_db` instead of `bakta_db/db`, and a species with too few genomes.
+Read the last red or error line of the log, then look it up in [Troubleshooting](#troubleshooting). The most common causes are: environment not activated (step 4), `--db` pointing at `bakta_db` instead of `bakta_db/db-light` (or `bakta_db/db`), and a species with too few genomes.
 
 ---
 
@@ -215,6 +215,12 @@ CONDA_SUBDIR=osx-64 conda env create -f environment.yml
 ```
 
 Creates the `ecotype` conda environment from conda-forge + bioconda only. `CONDA_SUBDIR=osx-64` is for Apple Silicon (see [step 2](#2-install-everything-one-time)); skip it on Linux.
+
+On Linux, also build EcoSim's helper programs once. The ones in `tools/bin/` are macOS builds, and step 8 cannot run without Linux ones:
+
+```bash
+bash tools/build_ecosim_linux.sh   # needs git, make, gcc and gfortran; writes tools/linux/bin/, which the pipeline then uses
+```
 
 Only for `--mask-recombination`, also create the `gubbins` environment (about 450 MB; it has native Apple Silicon builds, so no `CONDA_SUBDIR`):
 
@@ -305,7 +311,7 @@ No configuration is needed if you use the bundled EcoSim. To use your own copy, 
 
 ### Graphical interface
 
-The window collects the same options as `pipeline.py` and runs it for you. You do not need to assemble a command.
+The window collects the common `pipeline.py` options and runs it for you, so you do not need to assemble a command. Some options exist only on the command line: `--oversample`, `--no-dedup`, `--mask-recombination`, `--gene-counts`, `--per-replicate-trees`, `--shared-tree`, `--gmyc`, `--med`, `--adaptml`, `--gene-content` and `--no-auto-outgroup`.
 
 ```bash
 python ui/ui.py
@@ -321,13 +327,13 @@ Run it with the `ecotype` environment active (`conda activate ecotype`).
 | **Batch CSV** | A CSV file (column 1 = species, column 4 = optional outgroup) | One row after another, same as `--csv-file`. **Fill blank outgroups** runs `fill_outgroups.py` first and switches the CSV field to the filled file for review |
 | **Local genome folder** | Species (names the results folder) and a folder of `.fna` / `.fasta` / `.fa` files | Copies those genomes into `input/` and starts at step 2 (Bakta). Sample size and seed are hidden. Start step cannot be 1 |
 
-**Options** (Browse buttons pick files and folders). Working directory, Bakta database, Start step, Stop step and Core-alignment FASTA are always on the screen; the rest, plus the **Analysis**, **Extra analyses** and **Outputs to keep** boxes, are in the window that **Advanced settings…** opens:
+**Options** (Browse buttons pick files and folders). Working directory, Bakta database, Start step, Stop step and Core-alignment FASTA are always on the screen; the rest, plus the **Analysis**, **Extra analyses**, **Other delimitation methods** and **Outputs to keep** boxes, are in the window that **Advanced settings…** opens:
 
 | Window field | Same as |
 |---|---|
-| Working directory | `--workdir` (default: the folder you launched from, resolved to an absolute path) |
+| Working directory | `--workdir` (default: the folder you launched from, resolved to an absolute path). A run that includes step 3 needs a path without spaces |
 | Bakta database folder | `--db` (required for steps 1–2; point at the `db` or `db-light` subfolder) |
-| Threads | `--threads` (default 12) |
+| CPU load | `--threads`, set as a share of this computer's cores: Light (a quarter), Balanced (half, the default), Heavy (all but two) or Maximum (all) |
 | Bakta parallel jobs | `--bakta-jobs` (leave blank to use `threads // 4`) |
 | Start at step | `--start-step` (1–10, listed by name, e.g. "5 · Build tree") |
 | Stop after step | `--stop-step` (1–10; default 10 runs everything. "6 · Reroot tree" stops at the tree) |
@@ -336,6 +342,7 @@ Run it with the `ecotype` environment active (`conda activate ecotype`).
 | Setup only | `--setup-only` (create folders and stop) |
 | **Analysis** box | Clone threshold (`--clone-threshold`), Full core genome comparison (`--no-full-core` when unchecked), every gene at the 1-gene level (`--each-gene`), replicates per gene count (`--replicates`) |
 | **Extra analyses** box | ANI within vs. between ecotypes (`--ani`), source papers with Claude summaries (`--papers`), ecotype x host/niche (`--niche`). These run after step 10, so they need Stop step 10; ANI also needs start step 1 or 2 (or an existing `fastani.tsv`) |
+| **Other delimitation methods** box | TreeCluster with its default thresholds (`--treecluster`), mPTP (`--mptp`), fastbaps (`--fastbaps`), PopPUNK (`--poppunk`) and PopCOGenT (`--popcogent`). Each needs its tool installed (see [All options](#all-options)). The first three need a run that includes step 6, the last two a start at step 1 or 2 |
 | **Outputs to keep** box | One checkbox per `--keep` item (see [Outputs](#outputs)). Unchecking a default adds `--discard`, checking an extra one adds `--keep` |
 
 **Run:** **Run pipeline** starts one job at a time. The status line next to the buttons shows the current step and elapsed time, and the progress bar below counts genomes during Bakta and replicates during EcoSim (it pulses during steps that don't report a count). The working directory and Bakta database folder are remembered between launches (in `~/.ecotype_ui.json`). The log is the same output as the terminal, including the quoted command so you can replay it, with step headers in bold and errors and warnings in color. **Open results folder** opens the results once a run finishes, and **Open interactive tree** opens the ecotype tree in your browser (with a CSV batch, you pick which species). **Stop** ends the job and leaves partial output on disk so you can raise **Start step** and continue; a run that ends at **Stop after step** keeps what the next step needs, so it can be resumed the same way. Closing the window while a run is going asks before it stops the job.
@@ -356,7 +363,7 @@ python pipeline.py --species "Bacillus subtilis" --db /path/to/bakta_db/db --thr
 python pipeline.py --csv-file species.csv --db /path/to/bakta_db/db
 ```
 
-The first row is treated as a header. **Column 1** is the species and **column 4** is an optional outgroup (an accession or species name). Other columns are ignored. Leave the outgroup blank to auto-detect one.
+The first row is treated as a header. **Column 1** is the species and **column 4** is an optional outgroup (an accession or species name). Other columns are ignored. Leave the outgroup blank to auto-detect one. A species name, here or with `--outgroup`, stands for that species' RefSeq reference genome, or for its lowest accession if it has none; the log prints the accession chosen.
 
 ```csv
 Species Name,Genomes,Notes,Outgroup
@@ -364,7 +371,7 @@ Bacillus subtilis,,,Bacillus licheniformis
 Treponema paraluiscuniculi,,,
 ```
 
-If one species fails, the pipeline logs the failure and moves on to the next row. A success/failure tally prints at the end.
+If one species fails, the pipeline logs the failure and moves on to the next row. A success/failure tally prints at the end, and the command exits with status 1 if any row failed.
 
 To choose outgroups once and review them before a batch run, fill the blanks ahead of time:
 
@@ -380,17 +387,25 @@ This writes `species_outgroups.csv`. Rows that already have an outgroup are left
 
 `modal_app.py` runs the same `pipeline.py` in a Linux container on [Modal](https://modal.com). The image holds the same `ecotype` conda env (from `environment.yml`), the `gubbins` env for `--mask-recombination` (from `environment-gubbins.yml`) and Linux builds of the EcoSim helpers (built by `tools/build_ecosim_linux.sh`). The Bakta database and all results live in Modal Volumes (`bakta-db`, `ecotype-results`), so they survive between runs and `--start-step` resumes work.
 
+Run these commands with the `ecotype` environment active (`conda activate ecotype`), and install `modal` into it: the batch command reads the CSV with `pipeline.py`, which needs that environment's packages on your computer as well.
+
 ```bash
 pip install modal && modal setup   # one-time: installs the client, logs in
 modal run modal_app.py::download_bakta_db                      # one-time; add --light for db-light (then pass --db db-light)
 
 modal run --detach modal_app.py --species "Treponema pallidum" --outgroup "Treponema paraluiscuniculi" --extra "--sample-size 10"   # --detach required; returns at once
-modal run modal_app.py --csv-file species.csv                  # one container per row, all in parallel
+modal run modal_app.py --csv-file species.csv                  # one container per row, all in parallel; stays attached (see below)
 
 modal volume get ecotype-results Treponema_pallidum/ecosim_output_core_gene_alignment .
 ```
 
 `--extra` passes any other `pipeline.py` flags, e.g. `--extra "--start-step 8 --outgroup-id outgroup"`. Each container gets 16 CPUs and 64 GB RAM (`CPUS` / `MEMORY_MB` at the top of `modal_app.py`) and a 24-hour limit, which is Modal's maximum. If a run fails, whatever it wrote is kept in the volume.
+
+**The batch command stays attached.** It waits until every species has ended and only then prints one line per row, `ok` or `failed`. If the terminal closes, the connection drops or the computer sleeps, Modal treats the client as gone after a few minutes and stops every container. Do not rely on `--detach` to prevent this for a batch: Modal only promises to keep alive the last function a detached command started, which is why only the single-species command uses it. Start a batch from a machine that stays awake and online until it ends (a server or cloud VM, inside `tmux`), or start the species one at a time with the single-species command.
+
+After a disconnect the per-row lines are never printed, and no file lists which rows finished. What the containers had written is still in the volume, which Modal saves every few seconds: a species that finished has an `ecotype_summary.csv` in its results folder (`modal volume ls ecotype-results <Species_name>/ecosim_output_core_gene_alignment`), and the Modal dashboard shows which containers succeeded. Running the same CSV again starts every row at step 1, the finished ones included. Genomes that already have a Bakta annotation in the volume are not annotated again, so a species cut off during annotation loses little, while one that had got past Panaroo, or had finished, is redone in full.
+
+Some optional analyses do not work on Modal. No Anthropic key reaches the container, so a run with `--niche` or `--adaptml` stops as soon as it starts, and `--papers` writes its tables without the Claude summaries. R and the delimitation tools that are not in `environment.yml` are not in the image either, so a run with `--gmyc`, `--fastbaps`, `--treecluster`, `--mptp`, `--poppunk` or `--popcogent` stops as soon as it starts too. Use a local run for those. `--niche` and `--papers` can also be run on your own computer afterwards, on the results you download (see [Running steps on their own](#running-steps-on-their-own)).
 
 ### Resuming
 
@@ -399,12 +414,16 @@ Every step can be skipped with `--start-step N`. For example, to rebuild the tre
 ```bash
 python pipeline.py --species "Bacillus subtilis" --start-step 4 \
   --input-fasta path/to/core_gene_alignment.aln \
-  --outgroup-id GCF_000009045.1 --no-auto-outgroup
+  --outgroup-id GCF_000009045.1
 ```
 
-When resuming, pass both `--outgroup-id` and `--no-auto-outgroup` to skip the NCBI lookups. Use `--outgroup-id outgroup` if an outgroup genome was annotated in the original run.
+When resuming at step 3 or later, pass `--outgroup-id` to skip the NCBI lookup. Use `--outgroup-id outgroup` if an outgroup genome was annotated in the original run. `--no-auto-outgroup` adds nothing there: an outgroup is only chosen in a run that annotates genomes (one that includes step 2).
 
-If EcoSim fails or can't be found, the rarefaction FASTAs and rooted tree are **kept**, so `--start-step 8` can pick up from there.
+`--keep` and `--discard` hold for the run they are given to, so give them again when you resume: a resumed run deletes the rarefaction FASTAs, for example, unless it is itself told to keep them. `output_roary/` is the exception. A resume leaves it in place when an earlier run of the folder was told to keep it (`--keep panaroo` or `--keep all`), because the alignment in it can otherwise only be made again by annotating and clustering the genomes.
+
+A step can be skipped only while the files it reads are still on disk. Steps 5–7 read `pipeline_temp_<alignment>/` (the sorted alignment and the unrooted tree), which a run deletes when it finishes, and step 8 reads the rarefaction FASTAs, which are deleted after EcoSim unless you `--keep rarefaction`. So in a folder whose run finished, resume at step 4 (with the alignment) or at step 9 (to parse the results again). If the inputs of the step you start at are gone, the pipeline says which and stops before it deletes any earlier results.
+
+If EcoSim can't be found or fails on any run, the pipeline stops after step 8 with a non-zero exit status and the rarefaction FASTAs and rooted tree are **kept**, so `--start-step 8` can pick up from there: results that already finished are reused and only the failed runs are repeated. A result is reused only if it is complete (it holds a hill-climb result and demarcated ecotypes) and was saved by the same EcoSim version as the jar now in use, and only by a run that starts at step 8: any run that includes step 7, such as the original command run again, rewrites the rarefaction FASTAs and redoes every EcoSim run. A run also counts as failed when EcoSim reports that its demarcation helper program did not run: it exits normally all the same and saves every genome as its own ecotype. If one of its confidence-interval helpers fails, the result is kept with a warning and that interval is blank in `ecotype_summary.csv`; the ecotypes do not depend on it. A run can also fail the same way on every rerun: EcoSim throws an exception on some very small trees, and with `--per-replicate-trees` a draw whose own tree step 7b could not build has none for step 8 to use (step 8 builds no trees, so only a start at step 7 can repair that). `--start-step 9` goes on without the failed runs. It summarises the results that exist and then removes the inputs step 8 had kept for the rerun (unless you `--keep rarefaction`), but it stops if the full core genome result is the one missing, because the plots and niche tests would show a rarefaction replicate in its place (that fallback is for `--no-full-core` runs). `--gmyc` and `--med` belong to step 8 and run there whether or not an EcoSim run failed, as long as one succeeded.
 
 ### All options
 
@@ -430,15 +449,17 @@ Outgroup / rooting
   --outgroup-id TEXT       Root on this exact leaf ID (overrides everything else)
 
 Execution
-  -w, --workdir PATH       Where per-species folders are created (default: .)
-  -t, --threads INT        Total threads for Bakta, Panaroo, tree building and EcoSim (default: 12)
+  -w, --workdir PATH       Where per-species folders are created (default: .). No space anywhere in its full path
+                           if the run includes step 3: Panaroo fails there, so such a run is refused at the start
+  -t, --threads INT        Total threads for Bakta, Panaroo, tree building and EcoSim (default: 8)
   --start-step {1..10}     Step to start from (default: 1)
   --no-dedup               Keep every genome (skip clone collapsing in step 4)
   --clone-threshold FLOAT  Max per-site divergence for two genomes to count as clones (default: 1e-5; 0 = identical only)
   --mask-recombination     Mask recombination found by Gubbins in step 4 (needs the gubbins env)
   --input-fasta PATH       Core alignment to use when starting at steps 4-7 (core_alignment_header.embl must be next to it)
   --setup-only             Create the folder structure and exit
-  --stop-step {1..10}      Last step to run (default: 10). At 6 or earlier the tree uses every genome (e.g. --sample-size 890 --stop-step 6)
+  --stop-step {1..10}      Last step to run (default: 10). At 6 or earlier the tree uses every genome (e.g. --sample-size 890 --stop-step 6);
+                           a run that goes further keeps at most 300 sequences (see step 4c)
 
 Rarefaction (steps 7-9)
   --gene-counts N [N ...]  Core genes per replicate (default: 1 4 6 20 100)
@@ -448,7 +469,7 @@ Rarefaction (steps 7-9)
   --per-replicate-trees    Build one tree per replicate (step 7b) instead of running every replicate against the full core-genome tree (the default)
 
 Outputs (see "Outputs")
-  --keep ITEM[,ITEM]       Also keep these (repeatable; "all" keeps everything)
+  --keep ITEM[,ITEM]       Also keep these (repeatable; "all" keeps everything). For this run only: give it again on a resume
   --discard ITEM[,ITEM]    Drop these defaults (repeatable; "all" drops everything). --keep wins
 
 Optional analyses
@@ -468,6 +489,10 @@ Other delimitation methods, beside EcoSim (steps/delimitation.py; output in <spe
   --poppunk                PopPUNK strain clusters from the assemblies, in step 2 (needs poppunk)
   --popcogent              PopCOGenT gene-flow units from the assemblies, in step 2 (needs a PopCOGenT checkout)
 ```
+
+`--niche` and `--adaptml` need an Anthropic credential: `ANTHROPIC_API_KEY`, set in the shell or in a `.env` file in the repository folder. The pipeline looks for it when it starts and stops at once without one, instead of finding out after step 10. `--papers` only prints a warning, because its BioProject and paper tables are written without the summaries.
+
+The other delimitation methods are checked at the start in the same way, each only when the step that runs it is in the run: `--poppunk` needs `poppunk` and `--popcogent` its four variables (step 2), `--treecluster` needs `TreeCluster.py`, `--mptp` needs `mptp` and `--fastbaps` needs `Rscript` (step 6), and `--gmyc` needs `Rscript` with `ape` and `splits` (step 8). A run that asks for a method whose tool is missing stops at once, rather than print one warning when it reaches that step, hours in: for the two step-2 methods the genomes they need are deleted straight after.
 
 Each method writes `<method>_membership.csv` in `ecotype_membership.csv`'s columns. TreeCluster writes one
 file per threshold (`treecluster_t0.01_membership.csv`). With `--niche`, every method's clusters are tested
@@ -504,21 +529,21 @@ To start a run from an NCBI link (taxonomy or genome page, taxid, or accession) 
 | # | Step | What happens |
 |---|---|---|
 | 1 | **Download** | Lists every *chromosome* or *complete* GenBank (`GCA_`) assembly for the species and draws a random sample of `--sample-size` plus `--oversample` percent (230 by default) with a fixed seed, so the same seed always gives the same genomes. Then downloads the `.fna` files. |
-| – | **Outgroup** | Uses `--outgroup` if given. Otherwise picks a RefSeq reference genome from another species in the same genus, falling back to any complete genome in the genus. The outgroup is annotated alongside the other genomes and appears in the alignment as `outgroup`. |
-| 2 | **Bakta** | Annotates every genome (up to 231 by default), several at a time. Non-coding RNA searches and plots are skipped because Panaroo only uses coding genes. |
+| – | **Outgroup** | Uses `--outgroup` if given. Otherwise it is measured, by the rule `fill_outgroups.py` uses: the type strain of every other species in the genus is compared by FastANI to a sample of the downloaded genomes, and the closest one whose ANI to every ingroup genome is below the lowest ingroup-to-ingroup ANI is chosen. If none qualifies the run stops: pass `--outgroup`, or `--no-auto-outgroup` to run without one. The outgroup is annotated alongside the other genomes and appears in the alignment as `outgroup`. |
+| 2 | **Bakta** | Annotates every genome, several at a time. A run that starts at step 1 annotates at most the number it downloads plus the outgroup (231 by default); a run that starts at step 2 or 3, such as a local genome folder or a resume, annotates and clusters every genome present. If that leaves more than 300 sequences for a run that goes on to EcoSim, step 4c cuts them to 300. Non-coding RNA searches and plots are skipped because Panaroo only uses coding genes. Genomes Bakta fails on are named in a warning and left out; if it fails on the outgroup, or on every genome, the run stops here with the genomes and finished annotations kept. Start again at step 2 then (the same command with `--start-step 2`): that annotates only the genomes still without an annotation. A rerun from step 1 would draw the sample again, and the draw changes whenever NCBI's list of assemblies has. If it is the outgroup that Bakta cannot annotate at all, give another with `--outgroup`. To go on without one, delete `input/outgroup.fna`, leave out `--outgroup` and add `--no-auto-outgroup`. |
 | 3 | **Panaroo** | Builds the pan-genome in `strict` clean mode and a core-gene alignment with MAFFT (`core_gene_alignment.aln`). Panaroo's core includes the outgroup, so `pangenome/core_gene_counts.csv` also reports the ingroup-only core (genes in ≥95% of ingroup genomes) and how many of those the outgroup shares. |
-| 4 | **Sort** | Checks that all sequences are the same length and moves the outgroup to the top of the alignment. |
+| 4 | **Sort** | Checks that all sequences are the same length, moves the outgroup to the top of the alignment and puts the other genomes in name order. Panaroo writes them in a different order on each run, and the next steps depend on that order. |
 | 4b | **Collapse clones** | Genomes whose core alignments differ at no more than 10⁻⁵ of sites (`--clone-threshold`; 0 means identical only) are collapsed to one representative. A gap against a base counts as a difference. Groups are built greedily in alignment order: each genome joins the closest representative within the threshold, so members are within the threshold of their representative (and at most twice it of each other). `clone_groups.csv` records each genome's differences from its representative. The root genome is never collapsed, and genomes identical to it form their own group, because EcoSim never places the outgroup in an ecotype. Identical sequences give EcoSim zero-length branches and extra taxa without adding information. Every genome is listed in `clone_groups.csv`, and collapsed genomes get their representative's ecotype in the parsed results. `--no-dedup` turns this off. |
-| 4c | **Trim to sample size** | If more than `--sample-size` representatives remain, a seeded random pick cuts them down to that number, plus the outgroup. A dropped representative's clones go with it and leave `clone_groups.csv`. Skipped with `--oversample 0`, `--no-dedup` or `--input-fasta`. |
+| 4c | **Trim to sample size** | If more than `--sample-size` representatives remain, a seeded random pick cuts them down to that number, plus the outgroup. A dropped representative's clones go with it and leave `clone_groups.csv`. Skipped with `--oversample 0`, `--no-dedup` or `--input-fasta`, and in a run that starts after step 1: a resume keeps every genome the earlier run downloaded. Whatever those options say, a run that goes on to EcoSim (one that does not stop at step 6 or earlier) is held to 300 sequences by the same pick: the root and 299 others. The tree step builds on no more than 300, and would otherwise leave out the genomes with the highest accession numbers while the rarefaction FASTAs and `clone_groups.csv` kept them, so that they reached EcoSim and got no ecotype. A run that stops at step 6 or earlier keeps every genome. Resumed with more than 300 sequences, a start at step 5, or at step 6 or 7 with `--per-replicate-trees`, is refused, because it would build a tree on only part of the set: start at step 4 to have the set cut. A start at step 6 or 7 on the shared tree builds no tree, and gives EcoSim every genome of the tree that is there. |
 | 4d | **Mask recombination** | Only with `--mask-recombination`. [Gubbins](https://github.com/nickjcroucher/gubbins) finds stretches of each branch whose SNP density marks them as imported by recombination, and they are replaced by gaps, leaving the clonal frame that EcoSim's model assumes. Gubbins reads where SNPs sit along the genome, and Panaroo concatenates core genes in file-name order, so the genes are first put back in the order they sit in one reference genome (Bakta locus tags count along the chromosome; the genome placing the most core genes is used), and Gubbins's blocks are mapped back afterwards. Only the ingroup goes to Gubbins (VeryFastTree as its tree builder, `--filter-percentage 100` so no genome is dropped, and the run stops if one is missing from its tree); the outgroup is another species, whose long branch is where false positives are likeliest, and is left unmasked. Masking happens after clone collapsing. EcoSim bins on the tree and VeryFastTree treats gaps as missing data, so a masked site counts as unknown rather than as a difference. Writes `recombination_masking.csv`, `recombination_predictions.gff` and `recombination_per_branch.tsv`. A restart reuses Gubbins's results for an identical alignment. |
 | 5 | **Tree** | Builds a maximum-likelihood tree with VeryFastTree (`-nt -gtr -gamma`) on all threads, with SH-like local support values, saved as `full_core_tree_support.nwk`. Rarefaction trees skip support (`-nosupport`). |
 | 6 | **Reroot** | Roots the tree on the outgroup with Biopython. GCA/GCF accession variants are matched automatically. Support values are dropped from the rooted tree, because rerooting leaves the ones near the root on the wrong branches. `--stop-step 6` stops here. |
 | 7 | **Rarefaction** | Creates 100 sub-alignments (change with `--gene-counts` / `--replicates`; `--each-gene` runs every core gene once at the 1-gene level) by concatenating whole core genes drawn at random without replacement: 1, 4, 6, 20 and 100 genes, 20 replicates each. Gene boundaries come from Panaroo's `core_alignment_header.embl`, which must sit next to the alignment (checked before step 4 starts). Genes that are all gaps in any genome, which is how Panaroo pads a gene a genome lacks, are not sampled. With `--mask-recombination` the draws come from the masked alignment, so a gene Gubbins masks entirely in some genome leaves the pool too (step 4d logs how many). The genes in each replicate are listed in `rarefaction_genes.csv`. This shows how the ecotype estimate changes with the number of genes. The whole core alignment is also added as one more replicate, `full_core_genome` (every core gene), so each subset can be compared with it; its tree is the step-5 tree. `--no-full-core` turns this off. |
 | 8 | **EcoSim** | Runs `ecosim.jar` (demarcation mode, no GUI, 6 GB heap) on each sub-alignment against the step-6 full core-genome tree, the lab's [`Rare.sh`](https://github.com/Jocelyn0830/Bacillus-Genomes/blob/main/rarefaction/Rare.sh) protocol. EcoSim reads only the alignment's length and outgroup name from the FASTA; the binning curve it fits comes from the tree, so replicates differ only through their sequence length. Per-replicate trees left by an older run are deleted, and a resume at step 8 reruns any result that may have used one. |
-| 9 | **Parse** | Counts the demarcated ecotypes in each EcoSim XML file and writes `ecotype_summary.csv`, plus `ecotype_membership.csv` listing which genome is in which ecotype for every replicate (clones expanded). It then compares every replicate with the full core genome: `rarefaction_comparison.csv` (per replicate), `rarefaction_by_gene_count.csv` (per gene count) and `ecotype_support.csv` (how often each full-core ecotype is recovered exactly at each gene count). `ecotype_summary.csv` also carries EcoSim's own confidence intervals for npop (number of ecotypes), omega and sigma, and `ecotype_tree_support.csv` gives the SH-like support of each full-core ecotype's clade. |
+| 9 | **Parse** | Counts the demarcated ecotypes in each EcoSim XML file and writes `ecotype_summary.csv`, plus `ecotype_membership.csv` listing which genome is in which ecotype for every replicate (clones expanded). It then compares every replicate with the full core genome: `rarefaction_comparison.csv` (per replicate), `rarefaction_by_gene_count.csv` (per gene count) and `ecotype_support.csv` (how often each full-core ecotype is recovered exactly at each gene count). `ecotype_summary.csv` also carries EcoSim's own confidence intervals for npop (number of ecotypes), omega and sigma, and `ecotype_tree_support.csv` gives the SH-like support of each full-core ecotype's clade. `ecotype_summary.csv` also says how well each run fitted: `criterion` is the fit tolerance EcoSim ended at (it starts at 1.50x and loosens it to 2.00x, then 5.00x, while the fit has zero likelihood), `likelihood` is the likelihood it reached there, and `fit_ok` is `False` when that likelihood is zero or npop, omega or sigma is not a finite number. EcoSim saves a result and demarcates ecotypes even then, and step 9 prints a warning with the number of such runs. They are **not** left out of the averages or the support values: `rarefaction_comparison.csv` repeats `criterion` and `fit_ok` for each replicate, and `rarefaction_by_gene_count.csv` counts them per gene count in `failed_fits`. |
 | 10 | **Plot** | Draws the tree EcoSim used for the full core genome (or, with `--no-full-core`, each 100-gene replicate) with every ecotype in its own color (`ecotype_plots/*.png`), plus an iTOL `TREE_COLORS` file per tree for the [iTOL](https://itol.embl.de) viewer, and a pie chart of genomes per ecotype (`*_pie.png`) in the same colors, and an interactive tree (`*_interactive.html`, opens offline in any browser) whose tips show ecotype, clones and any `--niche` / `--papers` metadata, with links to NCBI and PubMed. |
 
-**How the root is chosen, in order of priority:** `--outgroup-id` → the downloaded outgroup genome → the species' RefSeq reference genome (a proxy for the type strain) → the sequence whose accession number is largest.
+**How the root is chosen, in order of priority:** `--outgroup-id` → the downloaded outgroup genome → the species' RefSeq reference genome (a proxy for the type strain), if it is among the sampled genomes → the sequence whose accession number is largest. An `--outgroup-id` or downloaded outgroup that is not in the alignment stops the run at step 4.
 
 ---
 
@@ -532,7 +557,7 @@ Each species gets its own folder, `<workdir>/<Species_name>/`. Intermediates are
 | `annotations` | deleted after Panaroo | `intermediate_bakta/<accession>/` |
 | `pangenome` | **kept** | `pangenome/gene_presence_absence.csv`, `.Rtab`, `gene_presence_absence_roary.csv`, `summary_statistics.txt` |
 | `core_alignment` | deleted at the end | `pangenome/core_gene_alignment.aln` + `core_alignment_header.embl`. A later `--start-step 4` finds it there |
-| `panaroo` | deleted at the end | the whole `output_roary/` folder |
+| `panaroo` | deleted at the end | the whole `output_roary/` folder. Once a run has kept it, a later resume leaves it too (see [Resuming](#resuming)) |
 | `rerooted_tree` | **kept** | `rerooted_trees/<Species name>.nwk`, the rooted full core-genome tree |
 | `rarefaction` | deleted after EcoSim | `rarefaction_fastas_<alignment>/` |
 | `ecosim_xml` | **kept** | the EcoSim XML per replicate. Needed to rerun steps 9–10 |
@@ -540,7 +565,9 @@ Each species gets its own folder, `<workdir>/<Species_name>/`. Intermediates are
 | `tree_plots` | **kept** | `ecotype_plots/*.png` + iTOL color files |
 | `pie_charts` | **kept** | `ecotype_plots/*_pie.png` |
 
-`ecotype_summary.csv`, `clone_groups.csv` and `rarefaction_genes.csv` are always kept, and `pipeline_temp_<alignment>/` (sorted FASTA, unrooted tree) is always deleted at the end. Every run also writes `run_parameters.json` with its settings and the kept/discarded items.
+`ecotype_summary.csv`, `clone_groups.csv` and `rarefaction_genes.csv` are always kept. `pipeline_temp_<alignment>/` (sorted FASTA, unrooted tree) is deleted when a run finishes step 10; a run that stops earlier or fails keeps it so it can be resumed, and the tree in it is reused only while the sorted FASTA is unchanged. Every run also writes `run_parameters.json` with its settings and the kept/discarded items.
+
+A resume (`--start-step 2` or later) does not replace `run_parameters.json`: it is added to the file's `invocations` list with its own settings, software versions and start and stop steps. The settings at the top are the ones the data in the folder was made with. A resume leaves there what belongs to the steps it skips, such as the sample size and seed of step 1, and as it finishes a step it puts that step's settings there: the Bakta database, `--ani`, `--poppunk` and `--popcogent` (step 2, which also settles `outgroup`), the clone threshold, `--no-dedup`, `--mask-recombination` and `--outgroup-id` (step 4), the tree-based methods (step 6), the gene counts, replicates and tree mode (step 7), and `--gmyc` and `--med` (step 8). The other entries at the top (`started`, `threads`, `kept`, `software` and the analyses that run after step 10) stay those of the run that began the record; every invocation lists its own. A start at step 2 on genomes that step 1 did not draw, as from the window's Local genome folder mode, begins a new record. Step 1 also saves the assemblies it drew, and how many NCBI listed at the time, in `sampled_accessions.json`.
 
 ```bash
 python pipeline.py --species "Bacillus subtilis" --db bakta_db/db --keep core_alignment   # defaults + the alignment
@@ -558,13 +585,15 @@ ecosim_output_core_gene_alignment/
 ├── ...
 ├── sim_species_g100_t20_results.xml
 ├── full_core_genome_results.xml      # EcoSim on every core gene
-├── ecotype_summary.csv               # file,ecotype_count + EcoSim npop/omega/sigma and their confidence intervals
+├── ecotype_summary.csv               # file,ecotype_count + EcoSim npop/omega/sigma and their confidence intervals,
+│                                     #   then criterion,likelihood,fit_ok (how well EcoSim fitted that run)
 ├── ecotype_tree_support.csv          # SH-like support of each full-core ecotype's clade
 ├── full_core_tree_support.nwk        # step-5 tree (unrooted) with support values
 ├── ecotype_ani.csv                   # --ani: ANI within vs. between ecotypes (+ to the outgroup)
 ├── genome_sources.csv, papers.csv    # --papers: BioProject, submitter, linked papers + Claude summaries
-├── rarefaction_comparison.csv        # per replicate vs. full core: count difference, adjusted Rand index, ecotypes recovered
-├── rarefaction_by_gene_count.csv     # the same, averaged per gene count
+├── rarefaction_comparison.csv        # per replicate vs. full core: count difference, adjusted Rand index, ecotypes recovered,
+│                                     #   criterion, fit_ok
+├── rarefaction_by_gene_count.csv     # the same, averaged per gene count; failed_fits = replicates with fit_ok False (included)
 ├── ecotype_support.csv               # per full-core ecotype: share of replicates that recover it exactly, per gene count
 ├── ecotype_membership.csv            # file,gene_count,trial,ecotype,ecotype_size,taxon,representative
 ├── clone_groups.csv                  # representative,member,group_size (one row per genome)
@@ -627,12 +656,13 @@ python steps/reroot_tree.py sorted.fasta unrooted.nwk rooted.nwk [outgroup_id]
 # Mask recombination found by Gubbins, in place (same as `pipeline.py --mask-recombination`)
 python steps/recombination.py sorted.fasta core_alignment_header.embl gene_presence_absence.csv out_dir [outgroup_id]
 
-# Rarefaction sub-alignments
-python steps/rarefaction.py sorted.fasta [output_folder]
+# Rarefaction sub-alignments (Panaroo's core_alignment_header.embl is looked for next to the alignment)
+python steps/rarefaction.py sorted.fasta [--output-folder DIR] [--gene-header core_alignment_header.embl]
 
-# EcoSim on a folder of FASTAs
+# EcoSim on a folder of FASTAs. --ecosim-dir is the folder whose bin/ holds EcoSim's helpers (tools on a Mac,
+# tools/linux on Linux); without it EcoSim finds no helpers and writes no results
 python steps/run_ecosim.py rarefaction_fastas/ --full-tree-path rooted.nwk \
-  --output-dir ecosim_results [--memory-gb 24]
+  --output-dir ecosim_results --ecosim-dir tools [--memory-gb 24]
 
 # Summaries
 python steps/parsing.py                        # counts ecotypes in ./ecosim_results
@@ -643,7 +673,7 @@ python steps/post_processing.py ecosim_results # per-ecotype membership spreadsh
 python steps/niche_metadata.py Species_name/ecosim_output_core_gene_alignment "Species name"
 
 # Source BioProjects and papers (same as `pipeline.py --papers`; --no-summaries skips Claude).
-# NCBI requests retry on throttling and dropped connections; an optional NCBI_API_KEY
+# NCBI requests retry on throttling, dropped connections and error answers; an optional NCBI_API_KEY
 # raises NCBI's limit from 3 to 10 requests a second.
 python steps/papers.py Species_name/ecosim_output_core_gene_alignment "Species name"
 
@@ -686,7 +716,7 @@ steps/             One module per pipeline step, each also runnable on its own
   post_processing.py        Optional: XML → Excel membership tables
 
 ui/                Desktop window
-  ui.py                     Same options as pipeline.py, live log, Start/Stop
+  ui.py                     The common pipeline.py options, live log, Start/Stop
   test_ui.py                Unit tests for the window's validation and commands
 
 tools/             Bundled EcoSim
@@ -706,8 +736,9 @@ tools/             Bundled EcoSim
 | `--db ... is required` | Starting at step 1 or 2 needs `--db /path/to/bakta_db/db` |
 | Bakta fails right away | Check that `--db` points to the `db`/`db-light` subfolder, and that `bakta --version` works (with `ecotype` active) |
 | Bakta is killed or the machine swaps | Lower `--bakta-jobs` |
+| `the working directory ... has a space in its path` | Panaroo (step 3) runs cd-hit and MAFFT through unquoted shell commands, so it fails under a folder such as `My Drive`. Pass a `--workdir` (in the window: **Working directory**) whose full path has no space |
 | `Sequences have different lengths` | The input isn't an alignment. Use Panaroo's `core_gene_alignment.aln` or align with MAFFT first |
-| `Outgroup ... could not be matched to any tree leaf` | Pass the exact leaf name with `--outgroup-id` (leaf names are the genome file names, e.g. `GCF_000217655.1` or `outgroup`) |
+| `Outgroup ... could not be matched to any sequence in the alignment` (step 4) or `... to any tree leaf` (step 6) | Pass the exact leaf name with `--outgroup-id` (leaf names are the genome file names, e.g. `GCA_000217655.1` or `outgroup`) |
 | `gene_length (1000) exceeds alignment length` | The core alignment is too short for rarefaction, usually because too few genes are shared. Check the genome set and outgroup |
 | `EcoSim jar not found` / `Java not found` | Install Java 8+. Set `ECOSIM_JAR` if you moved the jar |
 | EcoSim fails on Intel Macs | The bundled `tools/bin/` helpers are Apple Silicon only. Point `ECOSIM_DIR` at a directory with binaries for your platform |

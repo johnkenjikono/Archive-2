@@ -30,8 +30,10 @@ from math import sqrt
 from pathlib import Path
 
 try:
+    from steps.dotenv import load_dotenv
     from steps.parsing import FULL_CORE_XML
 except ImportError:  # run as a script: python steps/niche_metadata.py
+    from dotenv import load_dotenv
     from parsing import FULL_CORE_XML
 
 LLM_MODEL = "claude-opus-5"
@@ -41,6 +43,9 @@ LLM_FIELDS = ("host", "host_disease", "isolation_source", "sample_type", "source
 CHUNK = 200  # distinct field combinations per Claude request
 PERMUTATIONS = 2000
 UNKNOWN = "unknown"
+# The association tests and the counts behind them, which describe one run's ecotypes (and other methods' clusters).
+NICHE_TABLES = ("ecotype_niche_association.csv", "ecotype_x_host.csv", "ecotype_x_niche.csv",
+                "ecotype_x_country.csv", "method_niche_association.csv", "method_niche_crosstab.csv")
 
 
 def load_membership(membership_csv):
@@ -82,13 +87,15 @@ def _llm_key(attrs):
 
 
 def label_with_claude(species, keys):
-    """Return {key: (host, niche)} for each distinct tuple of (field, value) pairs."""
+    """Return {key: (host, niche)} for each distinct tuple of (field, value) pairs. Lines an answer leaves
+    out are asked for once more; records still without a label are reported, and are not in the result."""
     import anthropic  # only needed for this step
 
     client = anthropic.Anthropic()
     labels = {}
-    for start in range(0, len(keys), CHUNK):
-        chunk = keys[start:start + CHUNK]
+    chunks = [keys[start:start + CHUNK] for start in range(0, len(keys), CHUNK)]
+    first_pass = len(chunks)
+    for n, chunk in enumerate(chunks):
         vocabulary = sorted({niche for _, niche in labels.values()})
         lines = [f"{i}: " + ("; ".join(f"{k}={v}" for k, v in key) or "(no metadata)") for i, key in enumerate(chunk)]
         response = client.beta.messages.create(
@@ -131,6 +138,13 @@ def label_with_claude(species, keys):
             if 0 <= item["id"] < len(chunk):
                 labels[chunk[item["id"]]] = (item["host"].strip().lower() or UNKNOWN,
                                              item["niche"].strip().lower() or UNKNOWN)
+        left_out = [key for key in chunk if key not in labels]
+        if left_out and n < first_pass:
+            chunks.append(left_out)  # asked for once more: the loop reaches this request after the others
+    unlabelled = sum(key not in labels for key in keys)
+    if unlabelled:
+        print(f"Warning: {LLM_MODEL} gave no label for {unlabelled} of {len(keys)} metadata record(s), "
+              "asked twice; their genomes are counted as unknown.")
     return labels
 
 
@@ -177,6 +191,15 @@ def _genomes(cluster_of):
     return {a: c for a, c in cluster_of.items() if a.startswith(("GCA_", "GCF_"))}
 
 
+def _labelled_ecotypes(metadata_csv):
+    """{accession: ecotype} as a genome_metadata.csv has it, or None when there is no such file to read."""
+    try:
+        with open(metadata_csv, newline="") as f:
+            return {row["accession"]: row["ecotype"] for row in csv.DictReader(f)}
+    except (OSError, KeyError):
+        return None
+
+
 def run_niche_analysis(ecosim_out_dir, species, labeler=label_with_claude, fetcher=fetch_biosamples,
                        memberships=None):
     """Run the whole step on one EcoSim output folder. Returns the association CSV path, or None.
@@ -188,6 +211,14 @@ def run_niche_analysis(ecosim_out_dir, species, labeler=label_with_claude, fetch
         return None
     xml_used, ecotype_of = load_membership(membership_csv)
     ecotype_of = _genomes(ecotype_of)
+    outputs = (*NICHE_TABLES, "genome_metadata.csv")
+    if _labelled_ecotypes(out / "genome_metadata.csv") != ecotype_of:
+        # An earlier run's files describe other ecotypes: a failure below must not leave them.
+        for name in outputs:
+            (out / name).unlink(missing_ok=True)
+    # Files for the ecotypes as they are now stay until this run has written its own (see the end): a failed
+    # request to NCBI or Claude must not cost labels that were paid for, differ from one request to the next,
+    # and are read by --adaptml and the interactive tree.
     others = {method: _genomes(load_membership(path)[1]) for method, path in (memberships or {}).items()}
     genomes = set(ecotype_of).union(*others.values())  # usually the same genomes; labelled once either way
     print(f"Niche analysis on {xml_used}: {len(ecotype_of)} genomes"
@@ -203,33 +234,45 @@ def run_niche_analysis(ecosim_out_dir, species, labeler=label_with_claude, fetch
         attrs = meta.get(acc, {})
         columns["host"][acc], columns["niche"][acc] = labels.get(_llm_key(attrs), (UNKNOWN, UNKNOWN))
         columns["country"][acc] = country_and_year(attrs)[0]
-    with open(out / "genome_metadata.csv", "w", newline="") as f:
-        writer = csv.writer(f)
-        writer.writerow(["accession", "ecotype", "host", "niche", "country", "year", *(f"raw_{k}" for k in LLM_FIELDS)])
-        for acc in sorted(ecotype_of):
-            attrs = meta.get(acc, {})
-            writer.writerow([acc, ecotype_of[acc], columns["host"][acc], columns["niche"][acc], columns["country"][acc],
-                             country_and_year(attrs)[1], *(attrs.get(k, "") for k in LLM_FIELDS)])
+    # Written beside the results and moved in together once every table is there, so that neither a
+    # failure above nor one in here leaves a mix of this run's files and an earlier run's.
+    with tempfile.TemporaryDirectory(dir=out, prefix="niche_") as scratch:
+        new = Path(scratch)
+        with open(new / "genome_metadata.csv", "w", newline="") as f:
+            writer = csv.writer(f)
+            writer.writerow(["accession", "ecotype", "host", "niche", "country", "year", *(f"raw_{k}" for k in LLM_FIELDS)])
+            for acc in sorted(ecotype_of):
+                attrs = meta.get(acc, {})
+                writer.writerow([acc, ecotype_of[acc], columns["host"][acc], columns["niche"][acc], columns["country"][acc],
+                                 country_and_year(attrs)[1], *(attrs.get(k, "") for k in LLM_FIELDS)])
 
+        with open(new / "ecotype_niche_association.csv", "w", newline="") as f:
+            writer = csv.writer(f)
+            writer.writerow(["variable", "ecotype_file", "genomes_with_data", "ecotypes", "categories",
+                             "chi2", "cramers_v", "permutation_p"])
+            for variable, category_of in columns.items():
+                write_crosstab(new / f"ecotype_x_{variable}.csv", ecotype_of, category_of)
+                stats = association(ecotype_of, category_of)
+                writer.writerow([variable, xml_used, *stats])
+                print(f"  {variable}: n={stats[0]}, V={stats[4]}, p={stats[5]}")
+        if others:
+            write_method_association(new, {"ecosim": ecotype_of, **others}, columns)
+        for name in outputs:
+            if (new / name).exists():
+                (new / name).replace(out / name)
+            else:  # the method tables, without other methods: an earlier run's hold statistics of its own labels
+                (out / name).unlink(missing_ok=True)
     assoc_path = out / "ecotype_niche_association.csv"
-    with open(assoc_path, "w", newline="") as f:
-        writer = csv.writer(f)
-        writer.writerow(["variable", "ecotype_file", "genomes_with_data", "ecotypes", "categories",
-                         "chi2", "cramers_v", "permutation_p"])
-        for variable, category_of in columns.items():
-            write_crosstab(out / f"ecotype_x_{variable}.csv", ecotype_of, category_of)
-            stats = association(ecotype_of, category_of)
-            writer.writerow([variable, xml_used, *stats])
-            print(f"  {variable}: n={stats[0]}, V={stats[4]}, p={stats[5]}")
     print(f"Saved {assoc_path}")
     if others:
-        write_method_association(out, {"ecosim": ecotype_of, **others}, columns)
+        print(f"Saved {out / 'method_niche_association.csv'}")
     return assoc_path
 
 
 def write_method_association(out, clusters, columns):
     """Each delimitation's clusters against each variable, side by side (method_niche_association.csv),
-    and the counts behind them (method_niche_crosstab.csv). clusters: {method: {accession: cluster}}."""
+    and the counts behind them (method_niche_crosstab.csv), written into out.
+    clusters: {method: {accession: cluster}}."""
     out = Path(out)
     with open(out / "method_niche_association.csv", "w", newline="") as f, \
             open(out / "method_niche_crosstab.csv", "w", newline="") as g:
@@ -246,7 +289,6 @@ def write_method_association(out, clusters, columns):
             niche = association(cluster_of, columns["niche"])
             print(f"  {method}: {len(set(cluster_of.values()))} clusters over {len(cluster_of)} genomes; "
                   f"niche n={niche[0]}, V={niche[4]}, p={niche[5]}")
-    print(f"Saved {out / 'method_niche_association.csv'}")
     return out / "method_niche_association.csv"
 
 
@@ -267,6 +309,7 @@ def _self_test():
 
 
 if __name__ == "__main__":
+    load_dotenv()  # as pipeline.py does: the key may be in the repo's .env
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("ecosim_out_dir", nargs="?")
     parser.add_argument("species", nargs="?")

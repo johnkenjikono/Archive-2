@@ -4,7 +4,12 @@ One-time:  modal run modal_app.py::download_bakta_db            (add --light for
 One run:   modal run --detach modal_app.py --species "Treponema pallidum" --outgroup "Treponema paraluiscuniculi" --extra "--sample-size 10"
            (--detach is required: the command returns at once and the run continues on Modal)
 Batch:     modal run modal_app.py --csv-file species.csv         (one container per species, in parallel)
+           (stays attached and prints each row's outcome at the end: if this terminal disconnects, Modal stops
+           every container, and --detach is not known to prevent that for a batch. See "On Modal" in the README)
 Results:   modal volume get ecotype-results Treponema_pallidum/ecosim_output_core_gene_alignment .
+Not here:  --niche and --adaptml (no Anthropic key reaches the container, so the run stops when it starts), the
+           --papers summaries, and --gmyc, --fastbaps, --treecluster, --mptp, --poppunk, --popcogent (R and those
+           tools are not in the image, so such a run stops when it starts too). See "On Modal" in the README.
 """
 import shlex
 import subprocess
@@ -82,8 +87,12 @@ def main(species: str = "", csv_file: str = "", outgroup: str = "", db: str = "d
         outcomes = run_species.starmap(
             [(sp, og, db, extra) for _, sp, og in rows], return_exceptions=True
         )
+        failed = 0
         for (row, sp, _), outcome in zip(rows, outcomes):
+            failed += isinstance(outcome, Exception)
             print(f"Row {row} {sp}: {'failed: ' + str(outcome) if isinstance(outcome, Exception) else 'ok'}")
+        if failed:
+            sys.exit(1)  # as pipeline.py --csv-file does: a failed row must show in the exit status
     elif species:
         # spawn, not remote: hand the run to Modal and return, so it can't be cancelled by this terminal
         # disconnecting (e.g. a laptop sleeping). Needs `modal run --detach`, or the app stops on return.

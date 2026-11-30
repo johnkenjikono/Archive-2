@@ -25,6 +25,9 @@ OUTGROUP_STEM = "outgroup"  # download_outgroup.py saves the outgroup genome as 
 # species, so a ladder from near-clonal lineages (0.001) to deep within-species splits (0.03).
 TREECLUSTER_LADDER = (0.001, 0.003, 0.01, 0.03)
 
+# What run_popcogent needs set: the PopCOGenT checkout (its src/PopCOGenT folder), mugsy, mugsyenv.sh and Infomap.
+POPCOGENT_VARIABLES = ("POPCOGENT_DIR", "MUGSY_PATH", "MUGSY_ENV", "INFOMAP_PATH")
+
 FASTBAPS_R = """
 args <- commandArgs(trailingOnly = TRUE)
 suppressMessages(library(fastbaps))
@@ -170,7 +173,11 @@ def run_fastbaps(fasta, out_dir, outgroup=None, clone_map=None):
         _without(fasta, {outgroup}, ingroup)
         fasta = ingroup
     out = raw / "fastbaps_clusters.csv"
-    _run(["Rscript", "-e", FASTBAPS_R, str(fasta), str(out)])
+    try:
+        _run(["Rscript", "-e", FASTBAPS_R, str(fasta), str(out)])
+    finally:
+        if outgroup:
+            ingroup.unlink(missing_ok=True)  # R's input, nearly the size of the alignment: not a result to keep
     with open(out, newline="") as f:
         cluster_of = {r["genome"]: r["cluster"] for r in csv.DictReader(f)}
     return write_membership(membership, "fastbaps", cluster_of, clone_map, outgroup)
@@ -204,7 +211,7 @@ def run_popcogent(genomes, out_dir, threads=8):
     and POPCOGENT_ENV if its conda env is not named PopCOGenT.
     """
     membership = _fresh(out_dir, "popcogent")
-    env = {k: os.environ.get(k) for k in ("POPCOGENT_DIR", "MUGSY_PATH", "MUGSY_ENV", "INFOMAP_PATH")}
+    env = {k: os.environ.get(k) for k in POPCOGENT_VARIABLES}
     missing = [k for k, v in env.items() if not v]
     if missing:
         raise RuntimeError(f"set {', '.join(missing)} (see the PopCOGenT README for installing it)")
@@ -227,7 +234,7 @@ def run_popcogent(genomes, out_dir, threads=8):
     _run(conda_py + [str(src / "cluster.py"), "--base_name", "popcogent", "--length_bias_file",
                      str(raw / "popcogent.length_bias.txt"), "--output_directory", str(raw),
                      "--infomap_path", env["INFOMAP_PATH"]], cwd=raw)
-    tab = glob.glob(str(raw / "popcogent_*.cluster.tab.txt"))
+    tab = glob.glob(os.path.join(glob.escape(str(raw)), "popcogent_*.cluster.tab.txt"))
     if not tab:
         raise RuntimeError(f"PopCOGenT wrote no cluster table in {raw}")
     with open(tab[0], newline="") as f:

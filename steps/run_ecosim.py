@@ -2,7 +2,35 @@ import os
 import shutil
 import subprocess
 import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path
+
+
+# What EcoSim prints when a helper program in bin/ did not start, or left no output for it to read. It still
+# exits 0, and after its demarcation helper it saves a complete result in which every genome is its own
+# ecotype. Not the bare word "Error": with working helpers it prints "Error running the omega confidence
+# interval program!" and "Error, the precision can not be reduced." whenever it cannot narrow an interval.
+HELPER_FAILED = ("is not executable or was not found", "Error reading the output file.")
+# EcoSim's log line as its last stage begins. It logs stage by stage, so what follows this line is the demarcation's.
+DEMARCATION_STARTED = "Running demarcation..."
+
+
+def _helper_failures(stdout):
+    """What EcoSim printed about a failed helper program (HELPER_FAILED), as (in the demarcation, before it),
+    with None where it printed nothing of the kind.
+
+    The stages differ in what a failure costs. Without its demarcation helper EcoSim saves every genome as
+    its own ecotype, and nothing in the file says so. A confidence-interval helper that fails only leaves
+    that interval out of the file: the ecotypes come from the hill climb, and a failed hill climb saves no
+    result at all (see _finished_result). If the stage cannot be told, because this EcoSim words its log
+    differently, the line is taken as the demarcation's.
+    """
+    start = stdout.rfind(DEMARCATION_STARTED)
+    before, during = (stdout[:start], stdout[start:]) if start >= 0 else ("", stdout)
+
+    def said(text):
+        return next((line for line in HELPER_FAILED if line in text), None)
+    return said(during), said(before)
 
 
 def _resolve_ecosim_jar(ecosim_jar=None):
@@ -20,17 +48,39 @@ def _resolve_ecosim_jar(ecosim_jar=None):
     return None
 
 
-def _finished_result(xml_path, *inputs):
+def _jar_version(jar_path):
+    """The Implementation-Version in the jar's manifest, which EcoSim writes into every result it saves
+    (the root's version attribute). None if the jar does not state one."""
+    try:
+        with zipfile.ZipFile(jar_path) as jar:
+            manifest = jar.read("META-INF/MANIFEST.MF").decode("utf-8", "replace")
+    except (OSError, KeyError, zipfile.BadZipFile):
+        return None
+    for line in manifest.splitlines():
+        if line.startswith("Implementation-Version:"):
+            return line.split(":", 1)[1].strip()
+    return None
+
+
+def _finished_result(xml_path, *inputs, version=None):
     """True if xml_path is a complete EcoSim result at least as new as every input it was built from.
 
-    Lets a rerun of Step 8 (for example after a Modal preemption) skip jobs that already finished.
-    Parsing rejects a file cut off mid-write; the age check stops a result being reused after the
-    alignment or tree behind it was regenerated (Step 7 rewrites the rarefaction FASTAs on each run).
+    Lets a run that starts at Step 8 (--start-step 8) skip jobs that already finished. Any run that includes
+    Step 7 rewrites the rarefaction FASTAs and deletes the old results, so it redoes every EcoSim run.
+    Parsing rejects a file cut off mid-write. EcoSim saves a stage only if it ran, so a file without a
+    hill-climb result or demarcated ecotypes is from a run in which one failed. The age check stops a result
+    being reused after the alignment or tree behind it was regenerated. With version (see _jar_version), a
+    result saved by another EcoSim version is not finished either.
     """
     try:
         if xml_path.stat().st_size == 0:
             return False
-        ET.parse(xml_path)
+        root = ET.parse(xml_path).getroot()
+        if (root.tag != "ecosim" or root.find("hillclimb/result") is None
+                or root.find("demarcation/ecotypes/ecotype") is None):
+            return False
+        if version is not None and root.get("version") != version:
+            return False
         return all(xml_path.stat().st_mtime >= Path(p).stat().st_mtime for p in inputs)
     except (OSError, ET.ParseError):
         return False
@@ -107,7 +157,7 @@ def run_ecosim_batch(
     threads : int, optional
         EcoSim worker threads (EcoSim defaults to all CPUs).
 
-    Returns the number of FASTA files EcoSim succeeded on.
+    Returns (succeeded, failed): the number of FASTA files with a result (new or reused) and without one.
     """
 
     if not shutil.which("java"):
@@ -120,6 +170,7 @@ def run_ecosim_batch(
         raise FileNotFoundError(
             "EcoSim jar not found. Set ECOSIM_JAR or pass ecosim_jar=/path/to/ecosim.jar"
         )
+    jar_version = _jar_version(ecosim_jar)
 
     output_path = Path(output_dir).expanduser().resolve()
     output_path.mkdir(parents=True, exist_ok=True)
@@ -158,7 +209,7 @@ def run_ecosim_batch(
 
         xml_output = output_path / f"{fasta_path.stem}_results.xml"
 
-        if _finished_result(xml_output, fasta_path, tree_path):
+        if _finished_result(xml_output, fasta_path, tree_path, version=jar_version):
             print(f"⏭️  Skipping {fasta_path.name}: finished result already at {xml_output.name}")
             succeeded += 1
             skipped += 1
@@ -193,8 +244,26 @@ def run_ecosim_batch(
 
             if result.stdout.strip():
                 print(result.stdout.strip())
-            print(f"✅ EcoSim output saved: {xml_output}")
-            succeeded += 1
+            # EcoSim exits 0 on most of its own failures (a helper in bin/ that cannot start, a FASTA it
+            # rejects, an exception in its worker thread), so only a complete result file counts. Its age
+            # is not compared with the inputs here: an earlier file was removed above, so this run wrote it.
+            # A complete file does not count either when EcoSim said that its demarcation helper failed. A
+            # confidence-interval helper that failed costs the result that interval and nothing else, so the
+            # result is kept: failing it would stop step 8 on a run that fails the same way every time.
+            in_demarcation, before_it = _helper_failures(result.stdout)
+            if _finished_result(xml_output) and not in_demarcation:
+                print(f"✅ EcoSim output saved: {xml_output}")
+                if before_it:
+                    print(f'⚠️  {fasta_path.name}: a helper program failed before the demarcation (EcoSim printed '
+                          f'"{before_it}"), so this result lacks a confidence interval. Its ecotypes are not affected.')
+                succeeded += 1
+            else:
+                failed += 1
+                xml_output.unlink(missing_ok=True)  # as above: nothing incomplete or wrong for Step 9 to parse
+                helper_said = in_demarcation or before_it
+                reason = (f'a helper program in bin/ failed (EcoSim printed "{helper_said}")' if helper_said
+                          else "exited without a complete result")
+                print(f"❌ EcoSim error for {fasta_path.name}: {reason}. {(result.stderr or '').strip()[-500:]}")
         except subprocess.CalledProcessError as e:
             failed += 1
             stderr = (e.stderr or "").strip()
@@ -212,7 +281,7 @@ def run_ecosim_batch(
     print(f"  ❌ Failed: {failed}")
     print(f"  📊 Output directory: {output_path}")
     print("=" * 50)
-    return succeeded
+    return succeeded, failed
 
 
 if __name__ == "__main__":

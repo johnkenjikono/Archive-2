@@ -10,9 +10,11 @@ from pathlib import Path
 
 from unittest import mock
 
-from steps import delimitation
+from steps import delimitation, gmyc
 from steps.delimitation import (TREECLUSTER_LADDER, find_memberships, parse_mptp, run_fastbaps, run_mptp,
                                 run_poppunk, run_treecluster, treecluster_thresholds, write_membership)
+from steps.gmyc import run_gmyc
+from steps.med import run_med
 from steps.niche_metadata import load_membership, run_niche_analysis
 from steps.parsing import FULL_CORE_XML
 
@@ -87,6 +89,24 @@ class PopPUNKTest(unittest.TestCase):
             self.assertEqual(sorted(load_membership(out)[1]), ["GCA_1.1", "GCA_2.1"])
 
 
+class PopCOGenTTest(unittest.TestCase):
+    def test_the_cluster_table_is_found_in_a_folder_named_with_brackets(self):
+        """NCBI writes some species as "[Clostridium] scindens", and the run folder takes that name."""
+        def fake_run(cmd, **kwargs):
+            if "--output_directory" in cmd:  # cluster.py, which names its table after the clonal cutoff
+                out = Path(cmd[cmd.index("--output_directory") + 1])
+                (out / "popcogent_0.000355362.txt.cluster.tab.txt").write_text(
+                    "Strain\tMain_cluster\nGCA_1.1\t0\nGCA_2.1\t1\n")
+
+        tools = dict.fromkeys(("POPCOGENT_DIR", "MUGSY_PATH", "MUGSY_ENV", "INFOMAP_PATH"), "/not/used")
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(delimitation, "_run", fake_run), \
+                mock.patch.dict("os.environ", tools):
+            run = Path(d) / "[Clostridium]_scindens"
+            genomes = [run / "input" / f"{name}.fna" for name in ("GCA_1.1", "outgroup", "GCA_2.1")]
+            out = delimitation.run_popcogent(genomes, run / "delimitation", threads=1)
+            self.assertEqual(load_membership(out)[1], {"GCA_1.1": "0", "GCA_2.1": "1"})
+
+
 class FastbapsIngroupTest(unittest.TestCase):
     def test_the_outgroup_is_left_out_of_the_alignment(self):
         seen = {}
@@ -104,6 +124,25 @@ class FastbapsIngroupTest(unittest.TestCase):
             run_fastbaps(aln, d)  # without an outgroup (a type strain root) every record stays
             self.assertIn(">outgroup", seen["fasta"])
 
+    def test_the_ingroup_copy_of_the_alignment_is_not_left_in_the_results(self):
+        """R reads a copy of the alignment without the outgroup. It stayed in delimitation/fastbaps/, nearly
+        the size of the alignment, which a run deletes at its end unless asked to keep it."""
+        def fake_run(cmd, **kwargs):
+            Path(cmd[4]).write_text("genome,cluster\nGCA_1.1,1\nGCA_2.1,2\n")
+
+        def broken(cmd, **kwargs):
+            raise RuntimeError("Rscript failed")
+
+        with tempfile.TemporaryDirectory() as d:
+            aln = Path(d) / "aln.fasta"
+            aln.write_text(">GCA_1.1\nACGT\n>outgroup\nTTTT\n>GCA_2.1\nACGA\n")
+            with mock.patch.object(delimitation, "_run", fake_run):
+                run_fastbaps(aln, d, outgroup="outgroup")
+            self.assertEqual(sorted(p.name for p in (Path(d) / "fastbaps").iterdir()), ["fastbaps_clusters.csv"])
+            with mock.patch.object(delimitation, "_run", broken), self.assertRaises(RuntimeError):
+                run_fastbaps(aln, d, outgroup="outgroup")
+            self.assertEqual(list((Path(d) / "fastbaps").glob("*.fasta")), [])  # nor by a run that failed
+
 
 class StaleOutputTest(unittest.TestCase):
     def test_a_failed_rerun_leaves_no_earlier_membership(self):
@@ -118,6 +157,37 @@ class StaleOutputTest(unittest.TestCase):
             write_membership(Path(d) / "treecluster_t0.5_membership.csv", "treecluster_t0.5", {"GCA_1.1": "1"})
             delimitation.clear_treecluster(d)
             self.assertEqual(list(Path(d).glob("treecluster_*")), [])
+
+    def test_a_failed_gmyc_rerun_leaves_no_earlier_outputs(self):
+        def no_r():
+            raise RuntimeError("Rscript not found on PATH")
+
+        with tempfile.TemporaryDirectory() as d:
+            failing_r = Path(d) / "Rscript"  # stands in for an R whose gmyc.R stops on an error
+            failing_r.write_text("#!/bin/sh\necho 'Error in gmyc(tr): singular' >&2\nexit 1\n")
+            failing_r.chmod(0o755)
+            for failure, check_r in (("no R", no_r), ("gmyc.R fails", lambda: str(failing_r))):
+                old = [write_membership(Path(d) / "gmyc_membership.csv", "gmyc", {"GCA_1.1": "1"}),
+                       Path(d) / "gmyc_clusters.csv", Path(d) / "gmyc_summary.csv"]
+                old[1].write_text("genome,cluster\nGCA_1.1,1\n")
+                old[2].write_text("entities\n1\n")
+                with self.subTest(failure), mock.patch.object(gmyc, "check_r", check_r):
+                    with self.assertRaises(RuntimeError):
+                        run_gmyc(Path(d) / "tree.nwk", d)
+                    self.assertEqual([p.name for p in old if p.exists()], [])
+                    self.assertEqual(find_memberships(d, d, {"gmyc"}), {})
+
+    def test_a_failed_med_rerun_leaves_no_earlier_outputs(self):
+        with tempfile.TemporaryDirectory() as d:
+            med = Path(d) / "med_output_x"
+            med.mkdir()
+            old = [write_membership(med / "ecotype_membership.csv", "med", {"GCA_1.1": "1"}), med / "med_summary.txt"]
+            old[1].write_text("med_nodes\t1\n")
+            aln = Path(d) / "aln.fasta"  # three ingroup genomes: fewer than MED's minimum node size
+            aln.write_text(">outgroup\nTTTT\n>GCA_1.1\nACGT\n>GCA_2.1\nACGA\n>GCA_3.1\nACCA\n")
+            with self.assertRaisesRegex(ValueError, "fewer than M"):
+                run_med(aln, med, outgroup="outgroup")
+            self.assertEqual([p.name for p in old if p.exists()], [])
 
 
 class NicheTest(unittest.TestCase):
@@ -159,6 +229,114 @@ class NicheTest(unittest.TestCase):
                              [("1", "blood", "3"), ("2", "soil", "3")])
             with open(ecosim / "genome_metadata.csv", newline="") as f:
                 self.assertEqual(len(list(csv.DictReader(f))), 6)
+
+
+NICHE_OUTPUTS = ("ecotype_niche_association.csv", "ecotype_x_host.csv", "ecotype_x_niche.csv", "ecotype_x_country.csv",
+                 "genome_metadata.csv", "method_niche_association.csv", "method_niche_crosstab.csv")
+
+
+class StaleNicheOutputTest(unittest.TestCase):
+    """A rerun in the same species folder must not leave an earlier run's niche tables beside its own ecotypes."""
+
+    GENOMES = [f"GCA_{i}.1" for i in range(6)]
+
+    @staticmethod
+    def fetcher(accessions):
+        return {a: {"isolation_source": "blood" if a < "GCA_3" else "soil"} for a in accessions}
+
+    @staticmethod
+    def labeler(species, keys):
+        return {k: ("human", dict(k)["isolation_source"]) for k in keys}
+
+    def first_run(self, run):
+        """EcoSim and TreeCluster both split blood (1) from soil (2); every niche file is written."""
+        ecosim, delim = run / "ecosim_output_x", run / "delimitation"
+        ecosim.mkdir()
+        delim.mkdir()
+        split = {a: "1" if i < 3 else "2" for i, a in enumerate(self.GENOMES)}
+        write_ecosim_membership(ecosim / "ecotype_membership.csv", split)
+        write_membership(delim / "treecluster_t0.01_membership.csv", "treecluster_t0.01", split)
+        found = find_memberships(run, ecosim)
+        run_niche_analysis(ecosim, "X x", labeler=self.labeler, fetcher=self.fetcher, memberships=found)
+        self.assertEqual([name for name in NICHE_OUTPUTS if not (ecosim / name).exists()], [])
+        return ecosim, found
+
+    def test_a_failed_rerun_leaves_no_earlier_niche_tables(self):
+        def no_key(species, keys):
+            raise RuntimeError("ANTHROPIC_API_KEY is not set")
+
+        with tempfile.TemporaryDirectory() as d:
+            ecosim, found = self.first_run(Path(d))
+            # The rerun demarcates one ecotype, then its labelling call fails.
+            write_ecosim_membership(ecosim / "ecotype_membership.csv", {a: "1" for a in self.GENOMES})
+            with self.assertRaises(RuntimeError):
+                run_niche_analysis(ecosim, "X x", labeler=no_key, fetcher=self.fetcher, memberships=found)
+            self.assertEqual([name for name in NICHE_OUTPUTS if (ecosim / name).exists()], [])
+
+    def test_a_rerun_without_other_methods_leaves_no_earlier_method_tables(self):
+        with tempfile.TemporaryDirectory() as d:
+            ecosim, _ = self.first_run(Path(d))
+            write_ecosim_membership(ecosim / "ecotype_membership.csv", {a: "1" for a in self.GENOMES})
+            run_niche_analysis(ecosim, "X x", labeler=self.labeler, fetcher=self.fetcher)
+            # Their 'ecosim' rows would still describe the first run's two ecotypes.
+            self.assertFalse((ecosim / "method_niche_association.csv").exists())
+            self.assertFalse((ecosim / "method_niche_crosstab.csv").exists())
+            with open(ecosim / "ecotype_niche_association.csv", newline="") as f:
+                self.assertEqual({r["variable"]: r["ecotypes"] for r in csv.DictReader(f)}["niche"], "1")
+
+
+class FailedNicheRerunTest(unittest.TestCase):
+    """A second --niche run on ecotypes that have not changed, as in a re-plot with --start-step 9 or 10.
+    Until it has its own tables it must leave the earlier run's: the labels are paid for and differ from one
+    request to the next, and --adaptml and the interactive tree read genome_metadata.csv."""
+
+    GENOMES = StaleNicheOutputTest.GENOMES
+    fetcher = staticmethod(StaleNicheOutputTest.fetcher)
+    labeler = staticmethod(StaleNicheOutputTest.labeler)
+    first_run = StaleNicheOutputTest.first_run
+
+    def rerun(self, ecosim, **stand_ins):
+        """The same membership again. Returns {file name: bytes} before and after."""
+        before = {path.name: path.read_bytes() for path in ecosim.iterdir()}
+        try:
+            run_niche_analysis(ecosim, "X x", **{"labeler": self.labeler, "fetcher": self.fetcher, **stand_ins})
+        except RuntimeError:
+            pass
+        return before, {path.name: path.read_bytes() for path in ecosim.iterdir()}
+
+    def test_a_failed_request_to_claude_leaves_the_earlier_results(self):
+        def no_answer(species, keys):
+            raise RuntimeError("Claude stopped early: max_tokens")
+
+        with tempfile.TemporaryDirectory() as d:
+            ecosim, found = self.first_run(Path(d))
+            before, after = self.rerun(ecosim, labeler=no_answer, memberships=found)
+            self.assertEqual(sorted(before), sorted([*NICHE_OUTPUTS, "ecotype_membership.csv"]))
+            self.assertEqual(after, before)  # only ecotype_membership.csv was left
+
+    def test_a_failed_request_to_ncbi_leaves_the_earlier_results(self):
+        def no_biosamples(accessions):
+            raise RuntimeError("datasets: 429 Too Many Requests")
+
+        with tempfile.TemporaryDirectory() as d:
+            ecosim, found = self.first_run(Path(d))
+            before, after = self.rerun(ecosim, fetcher=no_biosamples, memberships=found)
+            self.assertEqual(after, before)
+
+    def test_a_rerun_that_succeeds_replaces_every_table_and_nothing_else_is_left(self):
+        def other_labels(species, keys):  # a new request words its labels differently
+            return {k: ("human", f"{dict(k)['isolation_source']} sample") for k in keys}
+
+        with tempfile.TemporaryDirectory() as d:
+            ecosim, _ = self.first_run(Path(d))
+            before, after = self.rerun(ecosim, labeler=other_labels)
+            # Without other methods the method tables are not written again, and the earlier ones hold
+            # statistics of the first request's labels.
+            self.assertEqual(sorted(set(before) - set(after)), ["method_niche_association.csv", "method_niche_crosstab.csv"])
+            self.assertEqual(sorted(set(after) - set(before)), [])  # no scratch file or folder stays behind
+            for name in ("genome_metadata.csv", "ecotype_x_niche.csv"):
+                self.assertIn(b"blood sample", after[name])
+            self.assertEqual(after["ecotype_membership.csv"], before["ecotype_membership.csv"])
 
 
 class ToolTest(unittest.TestCase):
