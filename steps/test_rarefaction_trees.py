@@ -1,4 +1,6 @@
 """Run from the repo root: python -m unittest steps.test_rarefaction_trees"""
+import contextlib
+import io
 import shutil
 import subprocess
 import tempfile
@@ -163,6 +165,38 @@ class RarefactionTreeModeTest(unittest.TestCase):
         self.assertEqual(stopped.exception.code, 1)
         self.assertEqual(sorted(p.name for p in (self.base / "rarefaction_fastas_core_gene_alignment").glob("*.fasta")),
                          ["full_core_genome.fasta", "sim_species_g1_t1.fasta", "sim_species_g1_t2.fasta"])
+
+    def test_the_stop_for_a_draw_without_a_tree_says_that_step_8_cannot_build_it(self):
+        # Step 8 builds no trees, so "--start-step 8, which repeats only the failed run(s)" ended in the same
+        # stop each time, and step 7b's own line for the draw read as a skip.
+        def no_tree_for_one_draw(final_folder, tree_folder, **_):
+            fake_make_trees(final_folder, tree_folder)
+            (Path(tree_folder) / "sim_species_g1_t2_tree.nwk").unlink()
+
+        def fake_java(cmd, **_):
+            Path(next(arg[3:] for arg in cmd if arg.startswith("-o="))).write_text(RESULT)
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        def stopped_run(start_step):
+            log = io.StringIO()
+            with self.patches[0], self.patches[2], \
+                    mock.patch.object(pipeline, "make_trees_batch", side_effect=no_tree_for_one_draw), \
+                    mock.patch.object(run_ecosim.shutil, "which", return_value="/usr/bin/java"), \
+                    mock.patch.object(run_ecosim.subprocess, "run", side_effect=fake_java), \
+                    contextlib.redirect_stdout(log), self.assertRaises(SystemExit):
+                run_tree_pipeline(str(self.alignment), start_step, "outgroup", str(self.base), threads=1, stop_step=8,
+                                  gene_counts=[1], replicates=2, shared_tree=False)
+            return log.getvalue()
+
+        first = stopped_run(7)
+        built = next(line for line in first.splitlines() if "sim_species_g1_t2: no tree was built" in line)
+        self.assertIn("step 8 will stop", built)
+        for said in (first, stopped_run(8)):  # the rerun at step 8 ends the same way, and says the same
+            stop = said[said.index("EcoSim failed on 1 of 3 run(s)"):]
+            self.assertIn("sim_species_g1_t2", stop)
+            self.assertIn("Step 8 builds no trees", stop)
+            self.assertIn("start at step 7", stop)
+            self.assertIn("--start-step 9", stop)
 
     def test_default_runs_every_draw_against_the_full_tree(self):
         make_trees, ecosim = self.run_steps()
