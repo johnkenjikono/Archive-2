@@ -320,6 +320,30 @@ class AnnotationFailureTest(unittest.TestCase):
         self.assertEqual(self.tools.annotated, ["outgroup"])
         self.assertEqual(self.tools.panaroo_genomes, ["outgroup", *self.genomes])
 
+    def test_the_rerun_the_stop_advises_does_not_draw_the_sample_again(self):
+        # The advice was to rerun the same command. That repeats step 1, whose draw changes with NCBI's list,
+        # and a new draw joins the genomes this stop keeps in input/: Panaroo was then given both.
+        shutil.rmtree(self.input)  # this run downloads its own sample
+        listed = [f"GCA_{i:09d}.1" for i in range(101, 131)]
+        self.tools.assemblies = {"Fake alpha": listed}
+        command = ("--species", "Fake alpha", "--workdir", self.work, "--db", self.work, "--sample-size", 6,
+                   "--oversample", 0, "--outgroup", "GCF_900000001.1", "--stop-step", 3)
+        self.tools.bakta_failures = {"outgroup"}
+        with mock.patch.object(pipeline.shutil, "which", return_value="datasets"):
+            code, out = run_main(*command)
+        self.assertEqual(code, 1, out)
+        drawn = sorted(path.stem for path in self.input.glob("GCA_*.fna"))
+        self.assertEqual(len(drawn), 6)
+        self.assertIn("--start-step 2", out)
+        self.assertNotIn("rerun the same command", out)
+
+        self.tools.assemblies["Fake alpha"] = ["GCA_000000001.1", *listed]  # one more assembly is listed by now
+        self.tools.bakta_failures, lookups = set(), self.tools.lookups
+        code, out = run_main(*command, "--start-step", 2)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.tools.lookups, lookups)  # NCBI's list was not read again
+        self.assertEqual(self.tools.panaroo_genomes, ["outgroup", *drawn])
+
     def test_every_genome_failing_stops_with_the_genomes_kept(self):
         # What a wrong --db does. The downloads used to be deleted before the run noticed.
         self.tools.bakta_failures = set(self.genomes)
