@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 import pipeline
+from steps.test_oversample import clone_map_members, fasta_ids, first_rows_tree, tree_leaves
 
 ALPHA = ["GCA_000000001.1", "GCA_000000002.1", "GCA_000000003.1"]
 BETA = ["GCA_900000001.1", "GCA_900000002.1"]
@@ -24,8 +25,8 @@ class FakeTools:
 
     `datasets summary` lists the assemblies given here for a taxon, and `datasets download` writes a zip
     laid out like NCBI's for the accessions it is asked for. `bakta` writes an empty .gff3 for its genome,
-    and Panaroo (run through steps/panaroo_patched.py) writes a core alignment with one row per .gff3.
-    Every other program is "not installed".
+    and Panaroo (run through steps/panaroo_patched.py) writes a core alignment of two genes with one row
+    per .gff3, no two rows alike, and the genes' coordinates beside it. Every other program is "not installed".
     """
 
     def __init__(self, assemblies=None):
@@ -64,7 +65,12 @@ class FakeTools:
     def panaroo(self, cmd, cwd):
         self.panaroo_genomes = [Path(gff).stem for gff in cmd[cmd.index("-i") + 1:cmd.index("-o")]]
         results = Path(cwd or ".") / cmd[cmd.index("-o") + 1]
-        (results / "core_gene_alignment.aln").write_text("".join(f">{g}\nACGT\n" for g in self.panaroo_genomes))
+        rows = ((genome, "".join("ACGT"[i >> shift & 3] for shift in range(0, 12, 2)) * 2)  # i in base 4, twice
+                for i, genome in enumerate(self.panaroo_genomes))
+        (results / "core_gene_alignment.aln").write_text("".join(f">{genome}\n{seq}\n" for genome, seq in rows))
+        (results / "core_alignment_header.embl").write_text(
+            "FT   feature         1..6\nFT                   /label=geneA.aln\n"
+            "FT   feature         7..12\nFT                   /label=geneB.aln\n")
         return 0, "", ""
 
     def summary(self, cmd):
@@ -256,6 +262,23 @@ class GenomeCapTest(unittest.TestCase):
         self.seed_input()  # genomes an earlier run left in input/, beside the two this run downloads
         self.pipeline("--sample-size", 2, "--oversample", 0, "--stop-step", 2, "--db", self.work)
         self.assertLessEqual(len(self.tools.annotated), pipeline.MAX_GFF_FILES)
+
+    def test_a_genome_folder_past_the_tree_limit_gives_ecosim_the_genomes_in_its_tree(self):
+        # Without the cap of 231 such a folder reaches the tree builder, which takes the first 300 rows. The
+        # 301st genome stayed in the FASTAs for EcoSim and in the clone map, and would have got no ecotype.
+        self.genomes = [f"GCA_{i:09d}.1" for i in range(1, 302)]
+        self.seed_input()
+        with mock.patch.object(pipeline, "make_trees_batch", side_effect=first_rows_tree):
+            self.pipeline("--start-step", 2, "--stop-step", 7, "--db", self.work, "--outgroup-id", self.genomes[0],
+                          "--gene-counts", 1, "--replicates", 1)
+        self.assertEqual(self.tools.panaroo_genomes, self.genomes)  # every genome is still annotated and clustered
+        tree = tree_leaves(self.species / "rerooted_trees" / "Test species.nwk")
+        self.assertEqual(len(tree), pipeline.TREE_SEQ_CAP)
+        self.assertIn(self.genomes[0], tree)
+        self.assertEqual(sorted(fasta_ids(self.species / "rarefaction_fastas_core_gene_alignment"
+                                          / "full_core_genome.fasta")), tree)
+        clone_map = self.species / "ecosim_output_core_gene_alignment" / "clone_groups.csv"
+        self.assertEqual(sorted(clone_map_members(clone_map)), tree)
 
 
 class AnnotationFailureTest(unittest.TestCase):
