@@ -209,6 +209,27 @@ class RunEcosimBatchTest(unittest.TestCase):
         self.assertEqual(counts, (0, 1))
         self.assertFalse(self.xml.exists())
 
+    def test_a_complete_result_saved_after_a_helper_failed_is_a_failure(self):
+        # When its demarcation helper exits or cannot start, EcoSim still exits 0 and saves a complete file,
+        # with every genome as its own ecotype. Only its stdout says that the helper left nothing to read.
+        for said in ("Error reading the output file.", "Program demarcation is not executable or was not found!"):
+            with self.subTest(said):
+                java = fake_java(stdout=f"Running demarcation...\n{said}\nThe result from demarcation:\n")
+                counts, log = self.run_batch(java)
+                self.assertEqual(counts, (0, 1))
+                self.assertIn(said, log)
+                self.assertNotIn("EcoSim output saved", log)
+                self.assertFalse(self.xml.exists())  # not left for step 9 to parse, nor for a rerun to reuse
+
+    def test_the_error_lines_of_a_good_run_do_not_fail_it(self):
+        # With working helpers EcoSim prints these when it cannot narrow a confidence interval.
+        java = fake_java(stdout="Running omega confidence interval...\n"
+                                "  Error running the omega confidence interval program!\n"
+                                "Error, the precision can not be reduced.\n")
+        counts, _ = self.run_batch(java)
+        self.assertEqual(counts, (1, 0))
+        self.assertTrue(self.xml.exists())
+
     def test_a_finished_result_is_reused(self):
         self.run_batch(fake_java())
         java = fake_java()

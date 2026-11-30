@@ -6,6 +6,13 @@ import zipfile
 from pathlib import Path
 
 
+# What EcoSim prints when a helper program in bin/ did not start, or left no output for it to read. It still
+# exits 0, and after its demarcation helper it saves a complete result in which every genome is its own
+# ecotype. Not the bare word "Error": with working helpers it prints "Error running the omega confidence
+# interval program!" and "Error, the precision can not be reduced." whenever it cannot narrow an interval.
+HELPER_FAILED = ("is not executable or was not found", "Error reading the output file.")
+
+
 def _resolve_ecosim_jar(ecosim_jar=None):
     if ecosim_jar:
         return str(Path(ecosim_jar).expanduser().resolve())
@@ -220,14 +227,17 @@ def run_ecosim_batch(
             # EcoSim exits 0 on most of its own failures (a helper in bin/ that cannot start, a FASTA it
             # rejects, an exception in its worker thread), so only a complete result file counts. Its age
             # is not compared with the inputs here: an earlier file was removed above, so this run wrote it.
-            if _finished_result(xml_output):
+            # A complete file does not count either when EcoSim said that a helper failed (HELPER_FAILED).
+            helper_failed = next((said for said in HELPER_FAILED if said in result.stdout), None)
+            if _finished_result(xml_output) and not helper_failed:
                 print(f"✅ EcoSim output saved: {xml_output}")
                 succeeded += 1
             else:
                 failed += 1
-                xml_output.unlink(missing_ok=True)  # as above: nothing incomplete for Step 9 to parse
-                print(f"❌ EcoSim error for {fasta_path.name}: exited without a complete result. "
-                      f"{(result.stderr or '').strip()[-500:]}")
+                xml_output.unlink(missing_ok=True)  # as above: nothing incomplete or wrong for Step 9 to parse
+                reason = (f'a helper program in bin/ failed (EcoSim printed "{helper_failed}")' if helper_failed
+                          else "exited without a complete result")
+                print(f"❌ EcoSim error for {fasta_path.name}: {reason}. {(result.stderr or '').strip()[-500:]}")
         except subprocess.CalledProcessError as e:
             failed += 1
             stderr = (e.stderr or "").strip()
