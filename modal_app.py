@@ -43,7 +43,11 @@ image = (
     # The other delimitation tools, in their own envs as in the README (their pins do not solve with the
     # ecotype env): --poppunk and --treecluster, then --mptp, then R for --fastbaps and --gmyc (ape, splits).
     .run_commands(
-        'conda create -y -n delimitation -c conda-forge -c bioconda poppunk treecluster "setuptools<81"',
+        # graph-tool<3: PopPUNK 2.7 fails on graph-tool 4. poppunk>=2.7: or the solver answers with PopPUNK 2.3.
+        # CONDA_OVERRIDE_ARCHSPEC: conda picks graph-tool's build for the CPU of the machine building the image;
+        # its AVX-512 build then dies (SIGILL, no message) on the Modal machines without AVX-512.
+        'CONDA_OVERRIDE_ARCHSPEC=x86_64_v3 conda create -y -n delimitation -c conda-forge -c bioconda "poppunk>=2.7" "graph-tool<3" treecluster '
+        '"setuptools<81"',
         # mPTP is not on conda: built from its v0.2.5 source into /usr/local/bin.
         "apt-get update && apt-get install -y autoconf automake libtool libgsl-dev flex bison"
         " && git clone -q --depth 1 -b v0.2.5 https://github.com/Pas-Kapli/mptp.git /tmp/mptp && cd /tmp/mptp"

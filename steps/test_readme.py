@@ -112,7 +112,7 @@ def fake_modal(launches):
             return lambda function: function
 
     modal = types.ModuleType("modal")
-    modal.App, modal.Image, modal.Volume = App, mock.MagicMock(), mock.MagicMock()
+    modal.App, modal.Image, modal.Volume, modal.Secret = App, mock.MagicMock(), mock.MagicMock(), mock.MagicMock()
     return modal
 
 
