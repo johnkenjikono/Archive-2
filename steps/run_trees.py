@@ -1,4 +1,5 @@
 import os
+import re
 import subprocess
 import shutil
 import tempfile
@@ -52,9 +53,54 @@ def find_fasttree_executable():
         "VeryFastTree not found. Run `conda activate ecotype` (see README)."
     )
 
+# FastTree and VeryFastTree write branch lengths with nine decimals in double precision and with five in
+# single (FP_FORMAT in FastTree's source), so a tree they wrote says which it was built in.
+_BRANCH_LENGTH = re.compile(r":\d*\.(\d+)")
+
+
+def tree_precision(tree_path):
+    """'double' or 'single' for a tree file as FastTree or VeryFastTree wrote it: every branch length with nine
+    decimals, or every one with five. None for any other file (missing, or not written by either program, such
+    as the rooted tree, to which step 6 gives its own decimals).
+
+    A single-precision build cannot hold a branch shorter than about 0.0005 substitutions per site and writes
+    every shorter one at that floor (MLMinBranchLength in FastTree's source), so genomes that differ at a
+    handful of sites come out as far apart as genomes that differ at a thousand. EcoSim reads its clusters
+    off those lengths.
+    """
+    try:
+        with open(tree_path) as handle:
+            decimals = {len(digits) for digits in _BRANCH_LENGTH.findall(handle.read())}
+    except OSError:
+        return None
+    return {frozenset({9}): "double", frozenset({5}): "single"}.get(frozenset(decimals))
+
+
+def double_precision_route(fasttree_exe):
+    """How this tree builder gets to double precision: 'flag' for VeryFastTree, which takes -double-precision;
+    'always' for a FastTree compiled with -DUSE_DOUBLE, such as EcoSim's own (tools/build_ecosim_linux.sh);
+    None for a single-precision FastTree, which has no way to."""
+    if "veryfasttree" in os.path.basename(fasttree_exe).lower():
+        return "flag"
+    try:
+        # FastTree names its build in the first line of its help: "FastTree 2.1.11 Double precision".
+        banner = subprocess.run([fasttree_exe, "-help"], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return "always" if "Double precision" in banner.stderr + banner.stdout else None
+
+
+def single_precision_only(fasttree_exe):
+    """What to tell someone who asked for a double-precision tree from a builder that cannot make one."""
+    return (f"the tree builder {fasttree_exe} is a single-precision FastTree, which writes every branch shorter "
+            "than about 0.0005 substitutions per site at that length. Install VeryFastTree (it is in the ecotype "
+            "conda environment), or pass --no-double-precision to build the tree with that floor")
+
+
 def make_trees_batch(final_folder="tree_rdy_fastas", tree_folder="trees_final", 
                      stable_mode=True, fasttree_exe=None, max_retries=1,
-                     max_sequences_per_run=300, error_log=None, threads=None, support=False):
+                     max_sequences_per_run=300, error_log=None, threads=None, support=False,
+                     double_precision=True):
     """
     Build phylogenetic trees using FastTree.
     
@@ -68,6 +114,9 @@ def make_trees_batch(final_folder="tree_rdy_fastas", tree_folder="trees_final",
         error_log: Path to error log file (auto-generated if None)
         threads: Threads for tree building (default: all CPUs)
         support: Compute SH-like local support values (only the full core tree needs them)
+        double_precision: Build in double precision (the default), so that branches shorter than the
+            single-precision floor of about 0.0005 keep their lengths. Raises RuntimeError when the builder
+            is a single-precision FastTree. False builds with the floor, as the pipeline did before.
     """
     os.makedirs(tree_folder, exist_ok=True)
 
@@ -108,6 +157,20 @@ def make_trees_batch(final_folder="tree_rdy_fastas", tree_folder="trees_final",
         base_flags.remove("-nosupport")
     if "veryfasttree" in os.path.basename(fasttree_exe).lower():
         base_flags += ["-threads", str(threads)]
+    route = double_precision_route(fasttree_exe)
+    if double_precision and route is None:
+        error_msg = f"FATAL: {single_precision_only(fasttree_exe)}"
+        print(f"  ❌ {error_msg}")
+        write_error_log(error_log, error_msg)
+        raise RuntimeError(single_precision_only(fasttree_exe))
+    if double_precision and route == "flag":
+        base_flags.append("-double-precision")
+    if double_precision or route == "always":
+        print("Branch lengths: double precision"
+              + ("" if double_precision else " (this FastTree build has no single-precision mode)"))
+    else:
+        print("Branch lengths: single precision. Every branch shorter than about 0.0005 substitutions per site "
+              "is written at that length, which inflates EcoSim's ecotype count")
     run_env = {**os.environ, "OMP_NUM_THREADS": str(threads)}
     print(f"Using {threads} thread(s)")
 
@@ -194,6 +257,13 @@ def make_trees_batch(final_folder="tree_rdy_fastas", tree_folder="trees_final",
                     )
                     if result.stderr:
                         error_msg += f" | stderr: {result.stderr[:300]}"
+                    if result.returncode < 0 and double_precision:
+                        # A build the system kills (signal 9) is what running out of memory looks like.
+                        error_msg += (f" | the tree builder was killed (signal {-result.returncode}). If it ran out "
+                                      "of memory: a double-precision tree needs more of it than a single-precision "
+                                      "one (1.7 times as much in one test). Use a machine with more memory, or "
+                                      "pass --no-double-precision and read the ecotype count with the "
+                                      "single-precision floor in mind")
                     print(f"  ❌ {error_msg}")
                     write_error_log(error_log, error_msg)
                     if os.path.exists(output_path):
@@ -250,6 +320,9 @@ if __name__ == "__main__":
 
     parser = argparse.ArgumentParser(description="Build phylogenetic trees with VeryFastTree/FastTree")
     parser.add_argument("--fast", action="store_true", help="Use faster but less stable mode")
+    parser.add_argument("--no-double-precision", dest="double_precision", action="store_false",
+                        help="Build in single precision, which writes every branch shorter than about 0.0005 "
+                             "substitutions per site at that length (the default is double precision)")
     parser.add_argument(
         "--max-sequences",
         type=int,
@@ -261,4 +334,5 @@ if __name__ == "__main__":
     if args.max_sequences is not None and args.max_sequences <= 0:
         raise ValueError("--max-sequences must be greater than 0")
 
-    make_trees_batch(stable_mode=not args.fast, max_sequences_per_run=args.max_sequences)
+    make_trees_batch(stable_mode=not args.fast, max_sequences_per_run=args.max_sequences,
+                     double_precision=args.double_precision)

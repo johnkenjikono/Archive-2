@@ -105,6 +105,7 @@ def run_main(*argv):
     out = io.StringIO()
     with mock.patch.object(sys, "argv", ["pipeline.py", *map(str, argv)]), \
             mock.patch.object(pipeline, "collect_provenance", return_value={}), \
+            mock.patch.object(pipeline, "double_precision_route", return_value="flag"), \
             contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
         try:
             pipeline.main()
