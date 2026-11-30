@@ -78,6 +78,15 @@ class EntryPointTest(unittest.TestCase):
             self.assertEqual(run["_ecosim_jar_info"]()["path"], str(jar.resolve()))  # as run_parameters.json records it
             self.assertEqual(run["ECOSIM_DIR"], str(tools))
 
+    def test_a_home_relative_ecosim_dir_from_dotenv_is_expanded(self):
+        """No shell reads .env, so a "~" in it stays as written unless the pipeline expands it."""
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"HOME": d}):
+            os.environ.pop("ECOSIM_DIR", None)
+            env_file = Path(d) / ".env"
+            env_file.write_text("ECOSIM_DIR=~/my_ecosim\n")
+            run = self.run_main("pipeline.py", ["--species", "Test species", "--workdir", d, "--setup-only"], env_file)
+            self.assertEqual(run["ECOSIM_DIR"], str(Path(d) / "my_ecosim"))
+
     def test_the_standalone_niche_and_papers_commands_load_dotenv(self):
         """The README gives both as the same as pipeline.py --niche / --papers, which do load .env."""
         for script in ("steps/niche_metadata.py", "steps/papers.py"):

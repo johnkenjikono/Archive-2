@@ -281,6 +281,15 @@ class EcosimHelpersTest(unittest.TestCase):
         self.assertIn("tools/build_ecosim_linux.sh", out)
         self.assertFalse(started)
 
+    def test_a_home_relative_ecosim_dir_is_expanded_before_it_is_checked(self):
+        # ECOSIM_DIR=~/my_ecosim in .env reaches the pipeline as written, with no shell to expand the "~".
+        # Step 8 expands it and runs EcoSim there, so the check before the run must not refuse it.
+        (self.work / "home" / "my_ecosim" / "bin").mkdir(parents=True)
+        with mock.patch.dict(os.environ, {"HOME": str(self.work / "home")}):
+            code, out, started = self.step_8("~/my_ecosim")
+        self.assertNotEqual(code, 2, out)
+        self.assertTrue(started, out)
+
     def test_a_folder_with_bin_runs_ecosim(self):
         (self.work / "ecosim" / "bin").mkdir(parents=True)
         code, out, started = self.step_8(self.work / "ecosim")
