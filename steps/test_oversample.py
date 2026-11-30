@@ -381,6 +381,7 @@ class PanarooOutputTest(unittest.TestCase):
                 mock.patch.object(pipeline, "run_panaroo", side_effect=fake_panaroo), \
                 mock.patch.object(pipeline, "collect_provenance", return_value={}), \
                 mock.patch.object(pipeline, "make_trees_batch", side_effect=fake_trees), \
+                mock.patch.object(pipeline, "double_precision_route", return_value="flag"), \
                 mock.patch.object(pipeline, "ECOSIM_JAR", str(self.work / "ecosim.jar")), \
                 mock.patch.object(pipeline, "ECOSIM_DIR", str(self.work / "ecosim")), \
                 mock.patch.object(pipeline, "run_ecosim_batch", return_value=(1, 0)):  # one run finished, none failed

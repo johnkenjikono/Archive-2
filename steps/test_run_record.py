@@ -71,6 +71,7 @@ class RunRecordTest(unittest.TestCase):
                 mock.patch.object(pipeline, "select_outgroup", return_value=(
                     OUTGROUP, "Other species", {"chosen_max_ani": 90.0, "ingroup_min_ani": 99.0})),
                 mock.patch.object(pipeline, "run_bakta", side_effect=fake_bakta),
+                mock.patch.object(pipeline, "double_precision_route", return_value="flag"),
                 mock.patch.object(pipeline, "collect_provenance", return_value={})):
             patch.start()
             self.addCleanup(patch.stop)

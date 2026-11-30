@@ -212,7 +212,8 @@ class OptionsTest(unittest.TestCase):
         """Every option the window can put on pipeline.py's command line, over its three start modes."""
         everything = dict(species="X", outgroup="Y", csv_path="species.csv", local_folder="genomes", db="db",
                           bakta_jobs=1, stop_step=9, input_fasta="core.aln", outgroup_id="outgroup", setup_only=True,
-                          keep=frozenset({"genomes"}), full_core=False, each_gene=True, replicates=5,
+                          keep=frozenset({"genomes"}), full_core=False, each_gene=True, double_precision=False,
+                          replicates=5,
                           clone_threshold=0.5, ani=True, papers=True, niche=True,
                           **dict.fromkeys(window.DELIMITATION, True))
         options = set()
