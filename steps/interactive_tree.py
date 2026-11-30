@@ -173,8 +173,11 @@ def write_interactive_tree(ecosim_out_dir, out_html=None):
     source = "full core genome" if xml_path.name == FULL_CORE_XML else result["file"]
     n_genomes = genomes_of(t.name for t in tips)
     title = f"{species} · {n_genomes} genomes · {len(result['ecotypes'])} ecotypes ({source})"
-    # EcoSim only knows the outgroup as "outgroup"; the run parameters hold its real name.
-    root_name = params.get("outgroup")
+    # EcoSim only knows the downloaded outgroup as "outgroup"; the run parameters hold its real name. A result
+    # rooted on another leaf (--outgroup-id, a type strain) is named by that leaf, the rule the static plots
+    # follow (_downloaded_outgroup_label): after a resume that roots the tree elsewhere, the record still
+    # names the downloaded genome.
+    root_name = params.get("outgroup") if outgroup == "outgroup" else outgroup
     subtitle = f"Rooted with outgroup{f' {root_name}' if root_name else ''}; outgroup branch not drawn" if outgroup else ""
     data = {"title": title, "subtitle": subtitle, "gene_counts": gene_counts, "has_lengths": has_lengths,
             "nodes": nodes, "rows": rows, "tips": tip_info}
