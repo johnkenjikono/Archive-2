@@ -7,8 +7,8 @@
 set -e
 out="${1:-$(dirname "$0")/linux}/bin"
 src=$(mktemp -d)
-git clone -q https://github.com/sandain/ecosim.git "$src"
-git -C "$src" checkout -q fc1e01973e4ee882fba8f01bd08bbe5064145c64
+git clone -q https://github.com/c-fido/ecosim.git "$src"
+git -C "$src" checkout -q d8a36edd037a5455b5d8f12f6b459e88ef63f165
 # FC must be explicit: make's built-in FC=f77 overrides the Makefile's "FC ?= gfortran".
 make -C "$src" FC=gfortran CC="${ECOSIM_CC:-gcc}" build/c/fasttree \
     build/fortran/hillclimb build/fortran/npopCI build/fortran/omegaCI \
