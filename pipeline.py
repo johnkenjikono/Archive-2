@@ -71,7 +71,13 @@ def _default_ecosim_dir():
     return tools
 
 
-ECOSIM_DIR = os.environ.get("ECOSIM_DIR") or str(_default_ecosim_dir())
+def _resolve_ecosim_dir():
+    """ECOSIM_DIR, or the bundled folder for this platform. A "~" is expanded here, as run_ecosim_batch does
+    when it starts EcoSim: a value set in .env never passes through a shell that would."""
+    return os.path.expanduser(os.environ.get("ECOSIM_DIR") or str(_default_ecosim_dir()))
+
+
+ECOSIM_DIR = _resolve_ecosim_dir()
 
 # Default cap on genomes annotated/clustered: 200 sampled + the outgroup. Raised by --sample-size and --oversample.
 # Applied only to a run that starts at step 1.
@@ -1723,8 +1729,9 @@ def main():
     if args.db and args.start_step <= 2 <= args.stop_step and not args.setup_only and not Path(args.db).is_dir():
         parser.error(f"--db '{args.db}' is not a folder. Give the db or db-light folder that `bakta_db download` "
                      "created, for example ~/bakta_db/db-light")
-    if args.start_step <= 8 <= args.stop_step and not args.setup_only and not (Path(ECOSIM_DIR) / "bin").is_dir():
-        parser.error(f"EcoSim (step 8) needs its helper programs in '{Path(ECOSIM_DIR) / 'bin'}', which does not "
+    ecosim_bin = Path(os.path.expanduser(ECOSIM_DIR)) / "bin"  # where step 8 will look: it expands a "~" as well
+    if args.start_step <= 8 <= args.stop_step and not args.setup_only and not ecosim_bin.is_dir():
+        parser.error(f"EcoSim (step 8) needs its helper programs in '{ecosim_bin}', which does not "
                      "exist. On Linux build them once with `bash tools/build_ecosim_linux.sh`; otherwise set "
                      "ECOSIM_DIR to the folder that holds bin/ (see Configuration in the README)")
     # Likewise for the steps that call Claude: they run after step 10, and a missing key would only show there.
@@ -1752,5 +1759,5 @@ if __name__ == "__main__":
     load_dotenv()
     # Both were resolved at import, before .env was read: resolve them again so .env can set them.
     ECOSIM_JAR = _resolve_ecosim_jar()
-    ECOSIM_DIR = os.environ.get("ECOSIM_DIR") or str(_default_ecosim_dir())
+    ECOSIM_DIR = _resolve_ecosim_dir()
     main()
