@@ -59,6 +59,15 @@ class InteractiveTreeDataTest(unittest.TestCase):
         (self.folder.parent / "run_parameters.json").write_text('{"outgroup": "Listeria innocua"}')
         self.assertIn("Rooted with outgroup Listeria innocua;", tree_data(self.folder)["subtitle"])
 
+    def test_subtitle_names_the_root_leaf_of_a_result_not_rooted_on_the_downloaded_outgroup(self):
+        # The record names the genome the pipeline calls "outgroup". A result rooted on another leaf
+        # (--outgroup-id, a type strain) must not carry that name.
+        write_run(self.folder)
+        (self.folder.parent / "run_parameters.json").write_text('{"outgroup": "Listeria innocua"}')
+        xml = self.folder / FULL_CORE_XML
+        xml.write_text(xml.read_text().replace('<outgroup value="outgroup"/>', '<outgroup value="c2"/>'))
+        self.assertIn("Rooted with outgroup c2;", tree_data(self.folder)["subtitle"])
+
     def test_overview_row_counts_unique_sequences_and_expanded_genomes(self):
         write_run(self.folder)
         row = self.row(tree_data(self.folder), 1)

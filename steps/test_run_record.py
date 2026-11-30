@@ -80,11 +80,11 @@ class RunRecordTest(unittest.TestCase):
                                              "--db", work, *flags]):
             pipeline.main()
 
-    def replot(self, *flags):
+    def replot(self, *flags, result=ECOSIM_RESULT):
         """A resume at step 10 with an EcoSim result to draw; returns the interactive tree it writes."""
         ecosim = self.folder / "ecosim_output_core_gene_alignment"
         ecosim.mkdir(exist_ok=True)
-        (ecosim / FULL_CORE_XML).write_text(ECOSIM_RESULT)
+        (ecosim / FULL_CORE_XML).write_text(result)
         self.pipeline("--start-step", "10", "--outgroup-id", "outgroup", *flags)
         return ecosim / "ecotype_plots" / f"{Path(FULL_CORE_XML).stem}_interactive.html"
 
@@ -109,6 +109,20 @@ class RunRecordTest(unittest.TestCase):
     def test_interactive_tree_still_names_the_outgroup_after_a_resume(self):
         self.pipeline("--stop-step", "2")
         self.assertIn(f"Rooted with outgroup {OUTGROUP};", self.replot().read_text())
+
+    def test_interactive_tree_names_the_genome_a_resume_rooted_the_tree_on(self):
+        # The README's resume form, --start-step 4 --outgroup-id <genome>, after a run with a downloaded outgroup.
+        # The record still names that outgroup, but EcoSim's tree is rooted on the genome and holds the
+        # downloaded one as an ingroup leaf.
+        self.pipeline("--stop-step", "2")
+        rooted_on_a_genome = (
+            '<root><phylogeny><outgroup value="GCA_000000005.1"/><tree value="(GCA_000000005.1:1,(outgroup:1,b:1):1);"/>'
+            '</phylogeny><demarcation><ecotypes><ecotype number="1"><member name="outgroup"/><member name="b"/>'
+            "</ecotype></ecotypes></demarcation></root>")
+        page = self.replot("--outgroup-id", "GCA_000000005.1", result=rooted_on_a_genome).read_text()
+        self.assertEqual(self.record()["outgroup"], OUTGROUP)
+        self.assertIn("Rooted with outgroup GCA_000000005.1;", page)
+        self.assertNotIn(f"Rooted with outgroup {OUTGROUP}", page)
 
     def test_failed_resume_leaves_the_original_settings(self):
         self.pipeline("--sample-size", "6", "--stop-step", "2")
