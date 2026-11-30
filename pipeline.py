@@ -27,7 +27,8 @@ from steps.download_outgroup import (download_ncbi_fasta, select_outgroup, find_
 
 # Imports for the tree and ecosim steps
 from steps.move_largest_numeric import move_largest_numeric_to_top
-from steps.run_trees import make_trees_batch, write_error_log, find_fasttree_executable
+from steps.run_trees import (make_trees_batch, write_error_log, find_fasttree_executable, tree_precision,
+                             double_precision_route, single_precision_only)
 from steps.reroot_tree import reroot_tree_by_first_fasta, _resolve_outgroup_name
 from steps.gmyc import run_gmyc, check_r
 from steps.adaptml import run_adaptml
@@ -470,10 +471,13 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
                       clone_threshold=DEFAULT_CLONE_THRESHOLD,
                       keep=None, full_core=True, gene_counts=None, replicates=20, each_gene=False,
                       stop_step=10, mask_recombination=False, shared_tree=None, sample_size=None, seed=42,
-                      gmyc=False, med=False, treecluster=None, mptp=False, fastbaps=False, step_done=None):
+                      gmyc=False, med=False, treecluster=None, mptp=False, fastbaps=False, step_done=None,
+                      double_precision=True):
     """sample_size: after collapsing clones, randomly trim to this many representatives (None keeps them all,
     up to the TREE_SEQ_CAP sequences that a run going on to EcoSim is held to).
-    step_done: called with the number of step 4, 6, 7 or 8 once this run has applied that step's settings."""
+    step_done: called with the number of step 4, 5, 6, 7 or 8 once this run has applied that step's settings.
+    double_precision: build the trees of steps 5 and 7b in double precision (False: with the single-precision
+    floor under every branch, as runs before this option did)."""
     keep = DEFAULT_KEEP if keep is None else keep
     step_done = step_done or (lambda step: None)
     # Steps 8-10 only read files under base_dir; the alignment path just names them.
@@ -569,9 +573,23 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
                    "existing results again.")
     elif start_step == 8 and shared_tree and gone(rerooted_tree):
         missing = f"the rooted tree {rerooted_tree} is missing. Start at step 6 or earlier."
+    # A tree on disk of the other precision. Steps 6 and 7 would root it, build the per-draw trees beside it and
+    # hand it to EcoSim, with a run record that says the precision asked for; step 5 builds it again.
+    wanted = "double" if double_precision else "single"
+    built = tree_precision(unrooted_tree) or tree_precision(support_tree)
+    if not missing and start_step in (6, 7) and built not in (None, wanted):
+        missing = (f"the tree of the earlier run was built in {built} precision, and this run asks for {wanted} "
+                   f"precision{' (the default)' if double_precision else ''}. Start at step 5 to build it again, or "
+                   f"{'pass' if double_precision else 'leave out'} --no-double-precision to go on with that tree.")
     if missing:
         print(f"Error: cannot start at step {start_step}: {missing}", file=sys.stderr)
         sys.exit(1)
+    if start_step == 8 and double_precision and built == "single":
+        # Step 8 builds no tree: it runs EcoSim on the trees that are there. Say what they are.
+        print("Warning: the tree in this folder was built in single precision, which writes every branch "
+              "shorter than about 0.0005 substitutions per site at that length and inflates EcoSim's ecotype "
+              "count. Start at step 5 (step 4 if pipeline_temp_*/ is gone) to build it in double precision.",
+              file=sys.stderr)
 
     # --- Step 4: Move largest numeric outgroup to top ---
     if start_step <= 4:
@@ -645,18 +663,23 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
         if not (os.path.exists(tree_stamp) and Path(tree_stamp).read_text().strip() == checksum):
             for cached in (unrooted_tree, temp_rare_trees, rarefaction_tree_dir):
                 _cleanup(cached, "cached tree(s) not recorded as built on this sorted FASTA")
+        elif tree_precision(unrooted_tree) not in (None, wanted):
+            # The tree file says which precision wrote it (five decimals or nine), so no record is needed.
+            for cached in (unrooted_tree, temp_rare_trees, rarefaction_tree_dir):
+                _cleanup(cached, f"cached tree(s) not built in {wanted} precision")
         if os.path.exists(unrooted_tree) and os.path.getsize(unrooted_tree) > 0:
             print(f"\n--- Skipping Step 5: Existing tree found for {species_name} ---")
         else:
             print(f"\n--- 5. Building unrooted tree using FastTree ---")
             make_trees_batch(final_folder=temp_tree_rdy, tree_folder=temp_trees_final, threads=threads,
-                             support=True, max_sequences_per_run=tree_cap)
+                             support=True, max_sequences_per_run=tree_cap, double_precision=double_precision)
 
             if not os.path.exists(unrooted_tree) or os.path.getsize(unrooted_tree) == 0:
                 print("FastTree failed to produce an output tree. Exiting pipeline.")
                 sys.exit(1)
             Path(tree_stamp).write_text(checksum + "\n")
         shutil.copy2(unrooted_tree, support_tree)
+        step_done(5)
     else:
         print("\n--- Skipping Step 5: Using existing unrooted tree ---")
     if _stopped_after(5, stop_step):
@@ -742,6 +765,11 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
             + glob.glob(os.path.join(glob.escape(rarefaction_tree_dir), "*.nwk")),
             "rarefaction tree(s)",
         )
+        # make_trees_batch reuses any tree already in its folder: not one an interrupted run built in the
+        # other precision.
+        for cached in glob.glob(os.path.join(glob.escape(temp_rare_trees), "*.nwk")):
+            if tree_precision(cached) not in (None, wanted):
+                os.remove(cached)
         if full_core:
             # The full core genome is the step-5 alignment, so reuse its tree instead of rebuilding it.
             os.makedirs(temp_rare_trees, exist_ok=True)
@@ -750,6 +778,7 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
             final_folder=rarefaction_out_dir,
             tree_folder=temp_rare_trees,
             threads=threads,
+            double_precision=double_precision,
         )
         os.makedirs(rarefaction_tree_dir, exist_ok=True)
         rerooted = 0
@@ -1070,10 +1099,11 @@ def _probe_version(cmd, conda_env=None, timeout=90):
                 return line.strip()
     return None
 
-def _fasttree_version():
-    """VeryFastTree/FastTree builds disagree on how to report a version; try the usual spellings."""
+def _fasttree_version(double_precision=None):
+    """VeryFastTree/FastTree builds disagree on how to report a version; try the usual spellings.
+    double_precision: as the run builds its trees, so that the builder asked is the one the run uses."""
     try:
-        exe = find_fasttree_executable()
+        exe = find_fasttree_executable(double_precision=double_precision)
     except Exception:
         return None
     for flag in ("--version", "-h"):
@@ -1169,7 +1199,7 @@ def collect_provenance(db_path, args=None):
         "bakta": _probe_version(["bakta", "--version"]),
         "panaroo": _probe_version(["panaroo", "--version"]),
         "mafft": _probe_version(["mafft", "--version"]),
-        "veryfasttree": _fasttree_version(),
+        "veryfasttree": _fasttree_version(getattr(args, "double_precision", None)),
         "datasets": _probe_version(["datasets", "--version"]),
         "gubbins": _probe_version(["run_gubbins.py", "--version"], conda_env=GUBBINS_ENV),
         "ecosim_jar": _ecosim_jar_info(),
@@ -1181,6 +1211,7 @@ def collect_provenance(db_path, args=None):
 STEP_SETTINGS = {
     2: ("db", "bakta_db", "ani", "poppunk", "popcogent"),
     4: ("no_dedup", "clone_threshold", "mask_recombination", "outgroup_id"),
+    5: ("double_precision",),
     6: ("treecluster", "mptp", "fastbaps"),
     7: ("gene_counts", "replicates", "each_gene", "no_full_core", "shared_tree"),
     8: ("gmyc", "med"),
@@ -1206,6 +1237,7 @@ def write_run_parameters(base_dir, species_name, outgroup_name, args, started=No
            if k in ("sample_size", "seed", "start_step", "threads", "no_dedup", "clone_threshold", "no_full_core",
                     "gene_counts", "replicates", "each_gene", "outgroup_id", "db",
                     "stop_step", "ani", "papers", "niche", "oversample", "mask_recombination", "shared_tree",
+                    "double_precision",
                     "gmyc", "med", "gene_content", "adaptml", "treecluster", "mptp", "fastbaps", "poppunk", "popcogent")},
         # The settings above do not pin the software, and the tools and the Bakta database are
         # both unpinned, so without these a result cannot be reproduced or even diagnosed later.
@@ -1520,6 +1552,7 @@ def run_pipeline_for_species(species_name, outgroup_name, args):
             stop_step=args.stop_step,
             mask_recombination=args.mask_recombination,
             shared_tree=args.shared_tree,
+            double_precision=args.double_precision,
             gmyc=args.gmyc,
             med=args.med,
             # An alignment passed with --input-fasta is the user's chosen set of genomes, so it is not cut.
@@ -1760,6 +1793,12 @@ def main():
     # Tree arguments
     parser.add_argument("--input-fasta", help="Optional: Path to core gene alignment FASTA, with Panaroo's core_alignment_header.embl in the same folder. Needed when starting at Steps 4-7 unless the species folder still has it.")
     parser.add_argument("--outgroup-id", default=None, help="Optional outgroup ID to force rooting (supports GCA/GCF and .fna/.fasta suffixes)")
+    parser.add_argument("--double-precision", action=argparse.BooleanOptionalAction, default=True,
+                        help="Build trees in double precision (the default). A single-precision tree cannot hold a "
+                             "branch shorter than about 0.0005 substitutions per site and writes every shorter one "
+                             "at that length, so close relatives look far apart and EcoSim reports too many "
+                             "ecotypes. --no-double-precision builds with that floor, as runs before this option "
+                             "did; it needs less memory (a double-precision tree took 1.7 times as much in one test)")
     
     parser.add_argument("--setup-only", action="store_true", help="Only create the directory structure and exit")
 
@@ -1841,6 +1880,17 @@ def main():
         parser.error(f"EcoSim (step 8) needs its helper programs in '{ecosim_bin}', which does not "
                      "exist. On Linux build them once with `bash tools/build_ecosim_linux.sh`; otherwise set "
                      "ECOSIM_DIR to the folder that holds bin/ (see Configuration in the README)")
+    # And for the tree: a single-precision FastTree cannot build the one step 5 (or 7b) is asked for. The
+    # search passes such a builder over for one that can, so this stops only a machine that has no other.
+    builds_trees = args.start_step <= 5 <= args.stop_step or (
+        args.shared_tree is False and args.start_step <= 7 <= args.stop_step)
+    if args.double_precision and builds_trees and not args.setup_only:
+        try:
+            tree_builder = find_fasttree_executable(double_precision=True)
+        except FileNotFoundError:
+            tree_builder = None  # step 5 says so itself
+        if tree_builder and double_precision_route(tree_builder) is None:
+            parser.error(single_precision_only(tree_builder))
     # Likewise for the steps that call Claude: they run after step 10, and a missing key would only show there.
     if (args.niche or args.papers) and args.stop_step >= 10 and not args.setup_only:
         problem = _claude_unavailable()
