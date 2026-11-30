@@ -1130,6 +1130,19 @@ def write_run_parameters(base_dir, species_name, outgroup_name, args, started=No
     with open(path, "w") as f:
         json.dump(record, f, indent=2)
 
+def _kept_by_an_earlier_run(base_dir, item):
+    """True if run_parameters.json lists item among the outputs an earlier invocation in this folder kept.
+
+    --keep holds for one invocation. A resume that goes by its own alone deletes what an earlier run was
+    asked to keep. The record's last entry is the invocation that is asking: write_run_parameters added it.
+    """
+    try:
+        record = json.loads((Path(base_dir) / "run_parameters.json").read_text())
+        earlier = [record, *record.get("invocations", [])][:-1]
+        return any(item in run.get("kept", ()) for run in earlier)
+    except (OSError, ValueError, AttributeError, TypeError):  # no record, or not one this code wrote
+        return False
+
 def _record_outgroup(base_dir, outgroup_name):
     """Name the outgroup in run_parameters.json, for a run that includes step 2 and so settles which
     genome it is. One chosen by ANI is not yet known when write_run_parameters runs."""
@@ -1391,7 +1404,12 @@ def run_pipeline_for_species(species_name, outgroup_name, args):
                 # Step 3, which saves what a run keeps, did not run with this run's --keep. Without its
                 # alignment the folder is from a Panaroo run that did not finish, and nothing of it is saved.
                 save_pangenome_outputs(roary_dir / "results", pangenome_dir, args.keep)
-            _cleanup(roary_dir, "Panaroo output")
+            if args.start_step > 3 and _kept_by_an_earlier_run(base_dir, "panaroo"):
+                # A resume did not make this folder. With the annotations deleted, the alignment in it can
+                # only be made again by Bakta and Panaroo, so it is not deleted for want of a repeated --keep.
+                print("Kept: Panaroo output (an earlier run of this folder was told to keep it)")
+            else:
+                _cleanup(roary_dir, "Panaroo output")
         if args.stop_step < 10:  # the add-ons below need the finished ecotype results
             return
 
@@ -1576,7 +1594,8 @@ def main():
     # Output arguments
     keep_help = "; ".join(f"{name}{' (default)' if default else ''}: {desc}" for name, (default, desc) in KEEP_ITEMS.items())
     parser.add_argument("--keep", action="append", metavar="ITEM[,ITEM]",
-                        help=f"Also keep these outputs ('all' for everything). Items: {keep_help}")
+                        help=f"Also keep these outputs ('all' for everything). It holds for this run only, so "
+                             f"give it again on a resume. Items: {keep_help}")
     parser.add_argument("--discard", action="append", metavar="ITEM[,ITEM]",
                         help="Don't keep these default outputs ('all' for everything). --keep wins over --discard.")
     

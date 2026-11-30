@@ -443,6 +443,29 @@ class PanarooOutputTest(unittest.TestCase):
         self.main("--start-step", "4", "--keep", "panaroo")
         self.assertTrue((self.species / "output_roary" / "results" / "core_gene_alignment.aln").exists())
 
+    def test_a_resume_leaves_the_panaroo_folder_an_earlier_run_was_told_to_keep(self):
+        # --keep holds for one invocation, and annotations are deleted by default: without this folder the
+        # alignment a resume at step 4 starts from can only be made again by Bakta and Panaroo.
+        alignment = self.species / "output_roary" / "results" / "core_gene_alignment.aln"
+        self.main("--keep", "panaroo", panaroo=self.results("first"))
+        self.main("--start-step", "4", "--no-dedup")
+        self.assertTrue(alignment.exists())
+        self.main("--start-step", "4", "--clone-threshold", "0")  # stopped at "Could not find core gene alignment file"
+        self.assertTrue(alignment.exists())
+
+    def test_a_resume_still_saves_what_it_keeps_from_a_panaroo_folder_that_stays(self):
+        self.main("--keep", "panaroo", panaroo=self.results("first"))
+        self.assertNotIn("core_gene_alignment.aln", self.saved())
+        self.main("--start-step", "4", "--keep", "core_alignment")
+        self.assertIn("core_gene_alignment.aln", self.saved())
+        self.assertTrue((self.species / "output_roary" / "results" / "core_gene_alignment.aln").exists())
+
+    def test_a_new_panaroo_run_that_does_not_keep_its_folder_has_it_deleted(self):
+        # The run that makes the folder decides by its own --keep, whatever an earlier run asked for.
+        self.main("--keep", "panaroo", panaroo=self.results("first"))
+        self.main(panaroo=self.results("second"))
+        self.assertFalse((self.species / "output_roary").exists())
+
     def test_a_replot_leaves_the_panaroo_folder_as_it_found_it(self):
         # Like the rarefaction files and the rooted tree, it goes in the run that gets through step 8.
         self.main("--keep", "panaroo", panaroo=self.results("first"))

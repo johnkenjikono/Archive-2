@@ -419,6 +419,8 @@ python pipeline.py --species "Bacillus subtilis" --start-step 4 \
 
 When resuming at step 3 or later, pass `--outgroup-id` to skip the NCBI lookup. Use `--outgroup-id outgroup` if an outgroup genome was annotated in the original run. `--no-auto-outgroup` adds nothing there: an outgroup is only chosen in a run that annotates genomes (one that includes step 2).
 
+`--keep` and `--discard` hold for the run they are given to, so give them again when you resume: a resumed run deletes the rarefaction FASTAs, for example, unless it is itself told to keep them. `output_roary/` is the exception. A resume leaves it in place when an earlier run of the folder was told to keep it (`--keep panaroo` or `--keep all`), because the alignment in it can otherwise only be made again by annotating and clustering the genomes.
+
 A step can be skipped only while the files it reads are still on disk. Steps 5–7 read `pipeline_temp_<alignment>/` (the sorted alignment and the unrooted tree), which a run deletes when it finishes, and step 8 reads the rarefaction FASTAs, which are deleted after EcoSim unless you `--keep rarefaction`. So in a folder whose run finished, resume at step 4 (with the alignment) or at step 9 (to parse the results again). If the inputs of the step you start at are gone, the pipeline says which and stops before it deletes any earlier results.
 
 If EcoSim can't be found or fails on any run, the pipeline stops after step 8 with a non-zero exit status and the rarefaction FASTAs and rooted tree are **kept**, so `--start-step 8` can pick up from there: results that already finished are reused and only the failed runs are repeated. A result is reused only if it is complete (it holds a hill-climb result and demarcated ecotypes) and was saved by the same EcoSim version as the jar now in use, and only by a run that starts at step 8: any run that includes step 7, such as the original command run again, rewrites the rarefaction FASTAs and redoes every EcoSim run. `--start-step 9` instead summarises the results that exist, but it stops if the full core genome result is the one missing, because the plots and niche tests would show a rarefaction replicate in its place (that fallback is for `--no-full-core` runs).
@@ -467,7 +469,7 @@ Rarefaction (steps 7-9)
   --per-replicate-trees    Build one tree per replicate (step 7b) instead of running every replicate against the full core-genome tree (the default)
 
 Outputs (see "Outputs")
-  --keep ITEM[,ITEM]       Also keep these (repeatable; "all" keeps everything)
+  --keep ITEM[,ITEM]       Also keep these (repeatable; "all" keeps everything). For this run only: give it again on a resume
   --discard ITEM[,ITEM]    Drop these defaults (repeatable; "all" drops everything). --keep wins
 
 Optional analyses
@@ -553,7 +555,7 @@ Each species gets its own folder, `<workdir>/<Species_name>/`. Intermediates are
 | `annotations` | deleted after Panaroo | `intermediate_bakta/<accession>/` |
 | `pangenome` | **kept** | `pangenome/gene_presence_absence.csv`, `.Rtab`, `gene_presence_absence_roary.csv`, `summary_statistics.txt` |
 | `core_alignment` | deleted at the end | `pangenome/core_gene_alignment.aln` + `core_alignment_header.embl`. A later `--start-step 4` finds it there |
-| `panaroo` | deleted at the end | the whole `output_roary/` folder |
+| `panaroo` | deleted at the end | the whole `output_roary/` folder. Once a run has kept it, a later resume leaves it too (see [Resuming](#resuming)) |
 | `rerooted_tree` | **kept** | `rerooted_trees/<Species name>.nwk`, the rooted full core-genome tree |
 | `rarefaction` | deleted after EcoSim | `rarefaction_fastas_<alignment>/` |
 | `ecosim_xml` | **kept** | the EcoSim XML per replicate. Needed to rerun steps 9–10 |
