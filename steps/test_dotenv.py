@@ -4,6 +4,8 @@ import functools
 import io
 import os
 import runpy
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -86,6 +88,24 @@ class EntryPointTest(unittest.TestCase):
                 (Path(d) / "ecosim_output_x").mkdir()
                 self.run_main(script, [str(Path(d) / "ecosim_output_x"), "Test species"], env_file)
                 self.assertEqual(os.environ.get("ENVTEST_KEY"), "from_file")
+
+    def test_the_standalone_commands_start_the_way_the_readme_gives_them(self):
+        """`python steps/niche_metadata.py <folder> <species>` puts steps/ itself on the import path and not
+        the repository, so the script takes load_dotenv from its `from dotenv import` fallback. In this
+        process the steps package can always be imported, and run_main above never reaches that line."""
+        for script in ("niche_metadata.py", "papers.py"):
+            with self.subTest(script), tempfile.TemporaryDirectory() as d:
+                # A copy of steps/ with a .env of its own beside it: the developer's .env is not read.
+                copy = Path(d) / "repo"
+                shutil.copytree(REPO / "steps", copy / "steps", ignore=shutil.ignore_patterns("__pycache__", "test_*"))
+                (copy / ".env").write_text("ENVTEST_KEY=from_file\n")
+                # A folder with no ecotype_membership.csv: the command stops before it asks NCBI or Claude.
+                (Path(d) / "ecosim_output_x").mkdir()
+                env = {name: value for name, value in os.environ.items() if name not in ("PYTHONPATH", "PYTHONSAFEPATH")}
+                done = subprocess.run([sys.executable, "-B", f"steps/{script}", str(Path(d) / "ecosim_output_x"),
+                                       "Test species"], cwd=copy, env=env, capture_output=True, text=True)
+                self.assertEqual(done.returncode, 0, done.stderr[-2000:])
+                self.assertIn("No ecotype_membership.csv", done.stdout)
 
 
 if __name__ == "__main__":
