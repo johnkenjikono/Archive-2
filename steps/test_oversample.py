@@ -276,7 +276,7 @@ class PanarooOutputTest(unittest.TestCase):
                 mock.patch.object(pipeline, "collect_provenance", return_value={}), \
                 mock.patch.object(pipeline, "make_trees_batch", side_effect=fake_trees), \
                 mock.patch.object(pipeline, "ECOSIM_JAR", str(self.work / "ecosim.jar")), \
-                mock.patch.object(pipeline, "run_ecosim_batch", return_value=1):  # as after one finished run
+                mock.patch.object(pipeline, "run_ecosim_batch", return_value=(1, 0)):  # one run finished, none failed
             pipeline.main()
 
     @staticmethod
