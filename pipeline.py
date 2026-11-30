@@ -77,11 +77,6 @@ ECOSIM_DIR = os.environ.get("ECOSIM_DIR") or str(_default_ecosim_dir())
 # Applied only to a run that starts at step 1.
 MAX_GFF_FILES = 201
 
-# Step 2 stops when Bakta fails on more than this share of the genomes (or on the outgroup). Below the
-# default --oversample of 15%, so a few failed genomes are still covered by the spare ones; more than
-# this means the run itself is in trouble (wrong --db, out of memory, full disk).
-MAX_FAILED_ANNOTATION_SHARE = 0.10
-
 PANGENOME_FILES = (
     "gene_presence_absence.csv",
     "gene_presence_absence.Rtab",
@@ -1253,10 +1248,12 @@ def run_pipeline_for_species(species_name, outgroup_name, args):
             print(f"Warning: Bakta failed on {len(failed)}/{len(fasta_files)} genome(s): {', '.join(failed)}",
                   file=sys.stderr)
             outgroup_failed = any(Path(name).stem == "outgroup" for name in failed)
-            if outgroup_failed or len(failed) > MAX_FAILED_ANNOTATION_SHARE * len(fasta_files):
-                # Stop here, before input/ is deleted: without its outgroup the run would only fail at
-                # step 6, and with this many genomes gone it would not be the sample that was asked for.
-                reason = "the outgroup" if outgroup_failed else f"more than {MAX_FAILED_ANNOTATION_SHARE:.0%} of the genomes"
+            if outgroup_failed or len(failed) == len(fasta_files):
+                # Stop here, before input/ is deleted: with no genome annotated there is nothing for Panaroo,
+                # and without its outgroup the run would only fail at step 4, after Panaroo. Any other failed
+                # genomes are left out and the run goes on, which the spare genomes of --oversample allow for;
+                # how many are too many is not settled, so no share of them stops a run.
+                reason = "every genome" if len(failed) == len(fasta_files) else "the outgroup"
                 print(f"Error: Bakta failed on {reason}. The genomes and the finished annotations are kept: "
                       "fix the cause and rerun the same command, which annotates only the genomes still missing.",
                       file=sys.stderr)

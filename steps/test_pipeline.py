@@ -3,6 +3,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -282,8 +283,8 @@ class GenomeCapTest(unittest.TestCase):
 
 
 class AnnotationFailureTest(unittest.TestCase):
-    """Step 2 stops, with the genomes still on disk, when Bakta fails on the outgroup or on too many
-    genomes. A few failed genomes are named and the run goes on, as the oversample allows for."""
+    """Step 2 stops, with the genomes still on disk, when Bakta fails on the outgroup or on every genome.
+    Any other failed genomes are named and the run goes on without them, as the oversample allows for."""
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -332,18 +333,28 @@ class AnnotationFailureTest(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertIn(f"Bakta failed on 1/20 genome(s): {self.genomes[6]}.fna", out)
 
-    def test_failures_up_to_the_allowed_share_do_not_stop_the_run(self):
-        allowed = int(pipeline.MAX_FAILED_ANNOTATION_SHARE * len(self.genomes))
-        self.tools.bakta_failures = set(self.genomes[:allowed])
-        code, out = self.pipeline("--no-auto-outgroup", "--stop-step", 2)
-        self.assertEqual(code, 0, out)
+    def test_one_failed_genome_does_not_stop_a_small_run(self):
+        # A share of the genomes as the limit ended a run of nine or fewer on its first failed annotation,
+        # and a genome Bakta cannot annotate at all then stopped every rerun the same way.
+        for count in (7, 9):
+            with self.subTest(genomes=count):
+                shutil.rmtree(self.input, ignore_errors=True)  # a run that gets past step 2 deletes it
+                self.input.mkdir()
+                for name in self.genomes[:count]:
+                    (self.input / f"{name}.fna").write_text(f">{name}\nACGT\n")
+                self.tools.bakta_failures, self.tools.panaroo_genomes = {self.genomes[2]}, None
+                code, out = self.pipeline("--no-auto-outgroup", "--stop-step", 3)
+                self.assertEqual(code, 0, out)
+                self.assertEqual(self.tools.panaroo_genomes, [g for g in self.genomes[:count] if g != self.genomes[2]])
 
-    def test_more_than_the_allowed_share_stops_the_run(self):
-        allowed = int(pipeline.MAX_FAILED_ANNOTATION_SHARE * len(self.genomes))
-        self.tools.bakta_failures = set(self.genomes[:allowed + 1])
-        code, out = self.pipeline("--no-auto-outgroup", "--stop-step", 2)
-        self.assertEqual(code, 1, out)
-        self.assertEqual(self.genomes_on_disk(), [f"{g}.fna" for g in self.genomes])
+    def test_several_failed_genomes_are_named_and_the_run_goes_on(self):
+        # How many failed genomes are too many is not settled; only the outgroup and a total failure stop the run.
+        failing = self.genomes[:5]
+        self.tools.bakta_failures = set(failing)
+        code, out = self.pipeline("--no-auto-outgroup", "--stop-step", 3)
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"Bakta failed on 5/20 genome(s): {', '.join(f'{g}.fna' for g in failing)}", out)
+        self.assertEqual(self.tools.panaroo_genomes, self.genomes[5:])
 
 
 class LookupFailureTest(unittest.TestCase):
