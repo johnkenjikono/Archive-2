@@ -1,0 +1,52 @@
+Species Name,Genomes,Notes,Outgroup
+Escherichia coli,10990,NCBI taxid 562; outgroup: Escherichia fergusonii (reference genome; Complete Genome),GCF_020097475.1
+Klebsiella pneumoniae,6600,NCBI taxid 573; outgroup: Klebsiella quasipneumoniae (reference genome; Complete Genome),GCF_020099175.1
+Staphylococcus aureus,4311,NCBI taxid 1280; outgroup: Staphylococcus argenteus (reference genome; Complete Genome),GCF_000236925.1
+Salmonella enterica,3711,NCBI taxid 28901; outgroup: Salmonella bongori NCTC 12419 (reference genome; Complete Genome),GCF_000252995.1
+Pseudomonas aeruginosa,2357,NCBI taxid 287; outgroup: Pseudomonas paraeruginosa (reference genome; Complete Genome),GCF_003025345.2
+Acinetobacter baumannii,2042,NCBI taxid 470; outgroup: Acinetobacter nosocomialis (reference genome; Complete Genome),GCF_041021905.1
+Helicobacter pylori,1637,NCBI taxid 210; outgroup: Helicobacter cetorum MIT 99-5656 (reference genome; Complete Genome),GCF_000259275.1
+Bordetella pertussis,1205,NCBI taxid 520; outgroup: Bordetella bronchiseptica (reference genome; Complete Genome),GCF_900636925.1
+Mycobacterium tuberculosis,1173,NCBI taxid 1773; outgroup: Mycobacterium canettii CIPT 140010059 (reference genome; Complete Genome),GCF_000253375.1
+Enterococcus faecium,1053,NCBI taxid 1352; outgroup: Enterococcus lactis (reference genome; Complete Genome),GCF_019343125.1
+Streptococcus pyogenes,917,NCBI taxid 1314; outgroup: Streptococcus dysgalactiae (reference genome; Complete Genome),GCF_016128095.1
+Listeria monocytogenes,891,NCBI taxid 1639; outgroup: Listeria innocua (reference genome; Complete Genome),GCF_028596125.1
+Enterococcus faecalis,889,NCBI taxid 1351; outgroup: Enterococcus caccae ATCC BAA-1240 (reference genome; Scaffold),GCF_000394055.1
+Campylobacter jejuni,819,NCBI taxid 197; outgroup: Campylobacter coli (reference genome; Complete Genome),GCF_009730395.1
+Enterobacter hormaechei,796,NCBI taxid 158836; outgroup: Enterobacter cloacae (reference genome; Complete Genome),GCF_905331265.2
+Bacillus velezensis,703,NCBI taxid 492670; outgroup: Bacillus amyloliquefaciens (reference genome; Complete Genome),GCF_019396925.1
+Bacillus subtilis,628,NCBI taxid 1423; outgroup: Bacillus spizizenii TU-B-10 (reference genome; Complete Genome),GCF_000227465.1
+Treponema pallidum,585,NCBI taxid 160; outgroup: Treponema paraluiscuniculi Cuniculi A (reference genome; Complete Genome),GCF_000217655.1
+Vibrio cholerae,564,NCBI taxid 666; outgroup: Vibrio metoecus (reference genome; Complete Genome),GCF_030580635.1
+Lactiplantibacillus plantarum,555,NCBI taxid 1590; outgroup: Lactiplantibacillus paraplantarum (reference genome; Complete Genome),GCF_029025825.1
+Pasteurella multocida,427,NCBI taxid 747; outgroup: Pasteurella canis (reference genome; Complete Genome),GCF_020810675.1
+Haemophilus influenzae,424,NCBI taxid 727; outgroup: Haemophilus haemolyticus (reference genome; Complete Genome),GCF_900477945.1
+Citrobacter freundii,393,NCBI taxid 546; outgroup: Citrobacter braakii (reference genome; Complete Genome),GCF_009648935.1
+Streptococcus pneumoniae,391,NCBI taxid 1313; outgroup: Streptococcus pseudopneumoniae IS7493 (reference genome; Complete Genome),GCF_000221985.1
+Clostridium perfringens,390,NCBI taxid 1502; outgroup: Clostridium baratii (reference genome; Complete Genome),GCF_001991075.2
+Mycoplasmoides pneumoniae,385,NCBI taxid 2104; outgroup: Mycoplasmoides genitalium (reference genome; Complete Genome),GCF_040556925.1
+Clostridioides difficile,376,NCBI taxid 1496; outgroup: Clostridioides mangenotii LM2 (first genome listed; Contig),GCF_000687955.1
+Staphylococcus epidermidis,373,NCBI taxid 1282; outgroup: Staphylococcus capitis subsp. urealyticus (reference genome; Complete Genome),GCF_040739365.1
+Xanthomonas oryzae,368,NCBI taxid 347; outgroup: Xanthomonas vasicola pv. musacearum NCPPB 4379 (reference genome; Complete Genome),GCF_000277895.2
+Burkholderia pseudomallei,348,NCBI taxid 28450; outgroup: Burkholderia thailandensis E264 (reference genome; Complete Genome),GCF_000012365.1
+Stenotrophomonas maltophilia,342,NCBI taxid 40324; outgroup: Stenotrophomonas rhizophila (reference genome; Chromosome),GCF_000661955.1
+Streptococcus agalactiae,342,NCBI taxid 1311; outgroup: Streptococcus pyogenes (reference genome; Complete Genome),GCF_900475035.1
+Neisseria gonorrhoeae,333,NCBI taxid 485; outgroup: Neisseria meningitidis (reference genome; Complete Genome),GCF_022869645.1
+Serratia marcescens,332,NCBI taxid 615; outgroup: Serratia ureilytica (reference genome; Complete Genome),GCF_017309605.1
+Bacillus cereus,326,NCBI taxid 1396; outgroup: Bacillus cytotoxicus NVH 391-98 (reference genome; Complete Genome),GCF_000017425.1
+Chlamydia trachomatis,317,NCBI taxid 813; outgroup: Chlamydia muridarum str. Nigg (reference genome; Complete Genome),GCF_000006685.1
+Bifidobacterium longum,316,NCBI taxid 216816; outgroup: Bifidobacterium breve DSM 20213 = JCM 1192 (reference genome; Complete Genome),GCF_001025175.1
+Legionella pneumophila,308,NCBI taxid 446; outgroup: Legionella norrlandica (reference genome; Contig),GCF_000770585.1
+Klebsiella aerogenes,292,NCBI taxid 548; outgroup: Klebsiella pneumoniae subsp. pneumoniae HS11286 (reference genome; Complete Genome),GCF_000240185.1
+Vibrio parahaemolyticus,289,NCBI taxid 670; outgroup: Vibrio alginolyticus (reference genome; Complete Genome),GCF_023650915.1
+Staphylococcus pseudintermedius,277,NCBI taxid 283734; outgroup: Staphylococcus delphini (reference genome; Complete Genome),GCF_025558825.1
+Proteus mirabilis,276,NCBI taxid 584; outgroup: Proteus vulgaris (reference genome; Complete Genome),GCF_025200655.1
+Klebsiella variicola,268,NCBI taxid 244366; outgroup: Klebsiella pneumoniae subsp. pneumoniae HS11286 (reference genome; Complete Genome),GCF_000240185.1
+Rhizobium leguminosarum,260,NCBI taxid 384; outgroup: Rhizobium etli CFN 42 (reference genome; Complete Genome),GCF_000092045.1
+Klebsiella quasipneumoniae,260,NCBI taxid 1463165; outgroup: Klebsiella pneumoniae subsp. pneumoniae HS11286 (reference genome; Complete Genome),GCF_000240185.1
+Yersinia pestis,258,NCBI taxid 632; outgroup: Yersinia pseudotuberculosis (reference genome; Complete Genome),GCF_900637475.1
+Mycoplasmopsis bovis,253,NCBI taxid 28903; outgroup: Mycoplasmopsis agalactiae PG2 (reference genome; Complete Genome),GCF_000063605.1
+Xanthomonas campestris,249,NCBI taxid 339; outgroup: Xanthomonas arboricola pv. juglandis (reference genome; Complete Genome),GCF_905367715.1
+Xanthomonas citri,240,NCBI taxid 346; outgroup: Xanthomonas euvesicatoria pv. alfalfae (reference genome; Complete Genome),GCF_017724035.1
+Mannheimia haemolytica,219,NCBI taxid 75985; outgroup: Mannheimia glucosida (reference genome; Chromosome),GCF_046267875.1
+Streptococcus suis,215,NCBI taxid 1307; outgroup: Streptococcus parasuis (reference genome; Complete Genome),GCF_021654455.1

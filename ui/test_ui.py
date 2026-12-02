@@ -196,6 +196,9 @@ class ValidateFormTests(unittest.TestCase):
     def test_extra_analyses_need_the_full_run(self):
         errors = validate_form(FormValues(mode="species", species="X", start_step=8, stop_step=9, papers=True))
         self.assertTrue(any("set the stop step to 10" in e for e in errors))
+        for name in ("adaptml", "gene_content"):
+            errors = validate_form(FormValues(mode="species", species="X", start_step=8, stop_step=9, **{name: True}))
+            self.assertTrue(any("set the stop step to 10" in e for e in errors), name)
 
     def test_db_required_when_start_step_at_most_2(self):
         errors = validate_form(
@@ -435,6 +438,15 @@ class BuildCommandTests(unittest.TestCase):
         argv = build_command(FormValues(mode="species", species="X", ani=True, papers=True, niche=True),
                              "python", Path("pipeline.py"))
         for flag in ("--ani", "--papers", "--niche"):
+            self.assertIn(flag, argv)
+
+    def test_pr11_analysis_flags(self):
+        flags = ("--gmyc", "--med", "--adaptml", "--gene-content")
+        default = build_command(FormValues(mode="species", species="X"), "python", Path("pipeline.py"))
+        argv = build_command(FormValues(mode="species", species="X", gmyc=True, med=True, adaptml=True,
+                                        gene_content=True), "python", Path("pipeline.py"))
+        for flag in flags:
+            self.assertNotIn(flag, default)
             self.assertIn(flag, argv)
 
 

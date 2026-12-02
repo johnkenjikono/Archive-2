@@ -3,14 +3,16 @@
 One-time:  modal run modal_app.py::download_bakta_db            (add --light for the small db)
 One run:   modal run --detach modal_app.py --species "Treponema pallidum" --outgroup "Treponema paraluiscuniculi" --extra "--sample-size 10"
            (--detach is required: the command returns at once and the run continues on Modal)
-Batch:     modal run modal_app.py --csv-file species.csv         (one container per species, in parallel)
-           (stays attached and prints each row's outcome at the end: if this terminal disconnects, Modal stops
-           every container, and --detach is not known to prevent that for a batch. See "On Modal" in the README)
-Results:   modal volume get ecotype-results Treponema_pallidum/ecosim_output_core_gene_alignment .
-Not here:  --niche and --adaptml (no Anthropic key reaches the container, so the run stops when it starts), the
-           --papers summaries, and --gmyc, --fastbaps, --treecluster, --mptp, --poppunk, --popcogent (R and those
-           tools are not in the image, so such a run stops when it starts too). See "On Modal" in the README.
+Batch:     modal run --detach modal_app.py --csv-file species.csv --extra "--niche --papers --keep annotations,core_alignment"
+           (one container per species, in parallel; returns at once, follow the runs on the Modal dashboard)
+All tools: add to --extra: --ani --gene-content --gmyc --med --adaptml --treecluster --mptp
+           --fastbaps --poppunk   (all are in the image; a run that starts after step 2 or 6 cannot take them all)
+Results:   modal volume get ecotype-results-v2 Treponema_pallidum/ecosim_output_core_gene_alignment .
+Keys:      ANTHROPIC_API_KEY (--niche, --adaptml, --papers) and optionally NCBI_API_KEY are sent from the repo's .env.
+Not here:  --popcogent. PopCOGenT needs a 2017 conda env, Mugsy and Infomap 0.18 built by hand, and aligns every
+           pair of genomes, which at 200 genomes does not fit in a container's 24 hours.
 """
+import os
 import shlex
 import subprocess
 import sys
@@ -22,6 +24,9 @@ HERE = Path(__file__).parent
 CPUS = 16
 MEMORY_MB = 64 * 1024  # each parallel Bakta job loads its own db indexes
 TIMEOUT = 24 * 60 * 60  # Modal's maximum
+# <Species_name>.ok or .failed per species, holding pipeline.py's exit code; no file: still running, or the
+# container timed out or was lost. `modal volume ls ecotype-results-v2 run_status` shows a batch at a glance.
+STATUS_DIR = Path("/results/run_status")
 
 image = (
     # Same environment.yml as a local install; run_species and the db download use it via `conda run`.
@@ -38,15 +43,47 @@ image = (
     # layers above stay cached.
     .add_local_file(HERE / "environment-gubbins.yml", "/opt/environment-gubbins.yml", copy=True)
     .run_commands("conda env create -y -f /opt/environment-gubbins.yml", "conda clean -afy")
+    # The other delimitation tools, in their own envs as in the README (their pins do not solve with the
+    # ecotype env): --poppunk and --treecluster, then --mptp, then R for --fastbaps and --gmyc (ape, splits).
+    .run_commands(
+        # graph-tool<3: PopPUNK 2.7 fails on graph-tool 4. poppunk>=2.7: or the solver answers with PopPUNK 2.3.
+        # CONDA_OVERRIDE_ARCHSPEC: conda picks graph-tool's build for the CPU of the machine building the image;
+        # its AVX-512 build then dies (SIGILL, no message) on the Modal machines without AVX-512.
+        'CONDA_OVERRIDE_ARCHSPEC=x86_64_v3 conda create -y -n delimitation -c conda-forge -c bioconda "poppunk>=2.7" "graph-tool<3" treecluster '
+        '"setuptools<81"',
+        # mPTP is not on conda: built from its v0.2.5 source into /usr/local/bin.
+        "apt-get update && apt-get install -y autoconf automake libtool libgsl-dev flex bison"
+        " && git clone -q --depth 1 -b v0.2.5 https://github.com/Pas-Kapli/mptp.git /tmp/mptp && cd /tmp/mptp"
+        " && ./autogen.sh && ./configure && make && make install && rm -rf /tmp/mptp",
+        "conda create -y -n fastbaps -c conda-forge -c bioconda r-fastbaps r-ape",
+        "/opt/conda/envs/fastbaps/bin/Rscript -e 'install.packages(c(\"paran\", \"splits\"), "
+        "repos=c(\"http://R-Forge.R-project.org\", \"https://cloud.r-project.org\"))' "
+        "-e 'library(splits); library(fastbaps)'",  # the second -e fails the build if either is missing
+        "conda clean -afy",
+    )
+    # After the ecotype env's own bin, which `conda run -n ecotype` puts first.
+    .env({"PATH": "/opt/conda/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+                  ":/opt/conda/envs/delimitation/bin:/opt/conda/envs/fastbaps/bin"})
     # Only the code: local species result folders stay off the image.
     .add_local_file(HERE / "pipeline.py", "/repo/pipeline.py")
     .add_local_dir(HERE / "steps", "/repo/steps", ignore=["__pycache__"])
     .add_local_file(HERE / "tools" / "ecosim.jar", "/repo/tools/ecosim.jar")
 )
 
+def _api_keys():
+    """The API keys from the repo's .env, and nothing else in it. {} in the container, which has no .env."""
+    if not (HERE / ".env").is_file():
+        return {}
+    from steps.dotenv import dotenv_values
+
+    values = dotenv_values(HERE / ".env")
+    return {k: values[k] for k in ("ANTHROPIC_API_KEY", "NCBI_API_KEY") if k in values}
+
+
 app = modal.App("ecotype-pipeline", image=image)
 bakta_db = modal.Volume.from_name("bakta-db", create_if_missing=True)
-results = modal.Volume.from_name("ecotype-results", create_if_missing=True)
+# v2: a v1 Volume is only recommended for 5 concurrent writers and caps at 500,000 files; a batch has far more of both.
+results = modal.Volume.from_name("ecotype-results-v2", create_if_missing=True, version=2)
 
 
 @app.function(volumes={"/bakta": bakta_db}, timeout=TIMEOUT)
@@ -63,6 +100,15 @@ def download_bakta_db(light: bool = False):
 @app.function(
     volumes={"/bakta": bakta_db, "/results": results},
     cpu=CPUS, memory=MEMORY_MB, timeout=TIMEOUT,
+    # Only these two keys from the repo's .env: the rest (ECOSIM_DIR, ECOSIM_JAR) are local paths that
+    # would replace the image's /opt/ecosim.
+    secrets=[modal.Secret.from_dict(_api_keys())],
+    # One more attempt after a timeout or a lost container; a pipeline that exits non-zero is not retried
+    # (see run_species). Bakta skips genomes it already annotated, but only while intermediate_bakta/ is
+    # still there: pass --keep annotations so a late retry stays cheap.
+    retries=1,
+    # Preemption restarts a run from Panaroo. ECOTYPE_NONPREEMPTIBLE=1 at launch avoids that at 3x the price.
+    nonpreemptible=os.environ.get("ECOTYPE_NONPREEMPTIBLE") == "1",
 )
 def run_species(species: str, outgroup: str = "", db: str = "db", extra: str = ""):
     """Run pipeline.py for one species; results land in the ecotype-results volume."""
@@ -71,10 +117,23 @@ def run_species(species: str, outgroup: str = "", db: str = "db", extra: str = "
            *shlex.split(extra)]
     if outgroup:
         cmd += ["--outgroup", outgroup]
+    name = species.replace(" ", "_")  # as pipeline.py names the species folder
+    STATUS_DIR.mkdir(parents=True, exist_ok=True)
+    for old in ("ok", "failed"):  # an earlier run's outcome must not stand for this one
+        (STATUS_DIR / f"{name}.{old}").unlink(missing_ok=True)
+    results.commit()
+    code = 0
     try:
         subprocess.run(cmd, check=True)
+    except subprocess.CalledProcessError as e:
+        # The pipeline's own failure (a bad flag, no genomes, a step error) would fail again: record it and
+        # return, so Modal's retry is left for timeouts and lost containers.
+        code = e.returncode
+        print(f"pipeline.py failed for {species} (exit {code}); not retried.", file=sys.stderr)
     finally:
         results.commit()  # keep partial output on failure so --start-step can resume
+    (STATUS_DIR / f"{name}.{'failed' if code else 'ok'}").write_text(f"exit {code}\n")
+    results.commit()
 
 
 @app.local_entrypoint()
@@ -84,15 +143,10 @@ def main(species: str = "", csv_file: str = "", outgroup: str = "", db: str = "d
         from pipeline import load_species_outgroups_from_csv
 
         rows = load_species_outgroups_from_csv(csv_file)
-        outcomes = run_species.starmap(
-            [(sp, og, db, extra) for _, sp, og in rows], return_exceptions=True
-        )
-        failed = 0
-        for (row, sp, _), outcome in zip(rows, outcomes):
-            failed += isinstance(outcome, Exception)
-            print(f"Row {row} {sp}: {'failed: ' + str(outcome) if isinstance(outcome, Exception) else 'ok'}")
-        if failed:
-            sys.exit(1)  # as pipeline.py --csv-file does: a failed row must show in the exit status
+        # spawn, not starmap: every row is handed to Modal before this returns (see the single-species note).
+        for row, sp, og in rows:
+            print(f"Row {row} {sp}: started as {run_species.spawn(sp, og, db, extra).object_id}")
+        print(f"Started {len(rows)} run(s). With --detach they keep running after this exits.")
     elif species:
         # spawn, not remote: hand the run to Modal and return, so it can't be cancelled by this terminal
         # disconnecting (e.g. a laptop sleeping). Needs `modal run --detach`, or the app stops on return.

@@ -15,7 +15,7 @@ from steps.delimitation import (TREECLUSTER_LADDER, find_memberships, parse_mptp
                                 run_poppunk, run_treecluster, treecluster_thresholds, write_membership)
 from steps.gmyc import run_gmyc
 from steps.med import run_med
-from steps.niche_metadata import load_membership, run_niche_analysis
+from steps.niche_metadata import NICHE_TABLES, load_membership, run_niche_analysis
 from steps.parsing import FULL_CORE_XML
 
 # Three clades of 4 tips, far apart, plus a tip named outgroup.
@@ -231,8 +231,7 @@ class NicheTest(unittest.TestCase):
                 self.assertEqual(len(list(csv.DictReader(f))), 6)
 
 
-NICHE_OUTPUTS = ("ecotype_niche_association.csv", "ecotype_x_host.csv", "ecotype_x_niche.csv", "ecotype_x_country.csv",
-                 "genome_metadata.csv", "method_niche_association.csv", "method_niche_crosstab.csv")
+NICHE_OUTPUTS = (*NICHE_TABLES, "genome_metadata.csv")
 
 
 class StaleNicheOutputTest(unittest.TestCase):

@@ -7,8 +7,8 @@ source fields into a small set of labels, and tests ecotype x label association.
 
 Writes into the EcoSim output folder:
   genome_metadata.csv           one row per genome: host, niche, country, year + the raw_* fields Claude saw
-  ecotype_x_<variable>.csv      ecotype x category counts (host, niche, country)
-  ecotype_niche_association.csv chi-squared, Cramer's V and permutation p-value per variable
+  ecotype_x_<variable>.csv      ecotype x category counts (host, niche, country, year, and each raw BioSample field)
+  ecotype_niche_association.csv chi-squared, Cramer's V and permutation p-value per variable (contingency test)
 With other delimitations (TreeCluster, fastbaps, PopPUNK, GMYC, MED ...; see delimitation.find_memberships),
 the same tests for each of them beside EcoSim's ecotypes:
   method_niche_association.csv  one row per method and variable
@@ -43,9 +43,23 @@ LLM_FIELDS = ("host", "host_disease", "isolation_source", "sample_type", "source
 CHUNK = 200  # distinct field combinations per Claude request
 PERMUTATIONS = 2000
 UNKNOWN = "unknown"
+
+
+class ClaudeRefused(RuntimeError):
+    """Claude declined to label this species (it does for some select agents).
+    labels: what the requests it did answer gave, so a refusal partway through keeps them."""
+
+    def __init__(self, message, labels=None):
+        super().__init__(message)
+        self.labels = labels or {}
+
+
+MISSING = {"", "missing", "not collected", "not provided", "not applicable", "unknown", "na", "n/a"}
+# Every environmental parameter tested: Claude's labels, country, year and each raw BioSample field.
+VARIABLES = ("host", "niche", "country", "year", *(f"raw_{k}" for k in LLM_FIELDS))
 # The association tests and the counts behind them, which describe one run's ecotypes (and other methods' clusters).
-NICHE_TABLES = ("ecotype_niche_association.csv", "ecotype_x_host.csv", "ecotype_x_niche.csv",
-                "ecotype_x_country.csv", "method_niche_association.csv", "method_niche_crosstab.csv")
+NICHE_TABLES = ("ecotype_niche_association.csv", *(f"ecotype_x_{v}.csv" for v in VARIABLES),
+                "method_niche_association.csv", "method_niche_crosstab.csv")
 
 
 def load_membership(membership_csv):
@@ -78,8 +92,7 @@ def fetch_biosamples(accessions):
 def country_and_year(attrs):
     country = attrs.get("geo_loc_name", "").split(":")[0].strip()
     year = re.search(r"\b(1[89]|20)\d\d\b", attrs.get("collection_date", ""))
-    missing = {"", "missing", "not collected", "not provided", "not applicable", "unknown"}
-    return (UNKNOWN if country.lower() in missing else country), (year.group(0) if year else "")
+    return (UNKNOWN if country.lower() in MISSING else country), (year.group(0) if year else "")
 
 
 def _llm_key(attrs):
@@ -95,6 +108,7 @@ def label_with_claude(species, keys):
     labels = {}
     chunks = [keys[start:start + CHUNK] for start in range(0, len(keys), CHUNK)]
     first_pass = len(chunks)
+    refused = False
     for n, chunk in enumerate(chunks):
         vocabulary = sorted({niche for _, niche in labels.values()})
         lines = [f"{i}: " + ("; ".join(f"{k}={v}" for k, v in key) or "(no metadata)") for i, key in enumerate(chunk)]
@@ -131,6 +145,9 @@ def label_with_claude(species, keys):
                 + "Do not guess beyond what the fields say.\n\n" + "\n".join(lines)
             )}],
         )
+        if response.stop_reason == "refusal":
+            refused = True  # skip only this request; its records are not asked for again
+            continue
         if response.stop_reason != "end_turn":
             raise RuntimeError(f"Claude stopped early: {response.stop_reason}")
         text = next(b.text for b in response.content if b.type == "text")
@@ -145,6 +162,8 @@ def label_with_claude(species, keys):
     if unlabelled:
         print(f"Warning: {LLM_MODEL} gave no label for {unlabelled} of {len(keys)} metadata record(s), "
               "asked twice; their genomes are counted as unknown.")
+    if refused:
+        raise ClaudeRefused("Claude declined to label some of these records", labels)
     return labels
 
 
@@ -216,6 +235,10 @@ def run_niche_analysis(ecosim_out_dir, species, labeler=label_with_claude, fetch
         # An earlier run's files describe other ecotypes: a failure below must not leave them.
         for name in outputs:
             (out / name).unlink(missing_ok=True)
+        earlier = {}
+    else:  # same ecotypes: its host and niche stand in for any record Claude refuses or leaves out below
+        with open(out / "genome_metadata.csv", newline="") as f:
+            earlier = {row["accession"]: (row["host"], row["niche"]) for row in csv.DictReader(f)}
     # Files for the ecotypes as they are now stay until this run has written its own (see the end): a failed
     # request to NCBI or Claude must not cost labels that were paid for, differ from one request to the next,
     # and are read by --adaptml and the interactive tree.
@@ -227,13 +250,23 @@ def run_niche_analysis(ecosim_out_dir, species, labeler=label_with_claude, fetch
     meta = fetcher(sorted(genomes))
     keys = sorted({_llm_key(meta.get(a, {})) for a in genomes})
     print(f"Asking {LLM_MODEL} to label {len(keys)} distinct metadata record(s)")
-    labels = labeler(species, keys)
+    try:
+        labels = labeler(species, keys)
+    except ClaudeRefused as exc:  # the raw fields need no labels; any other failure stops the step (see the end)
+        print(f"Warning: {exc}. Their host and niche are taken from the earlier genome_metadata.csv, or left "
+              f"'{UNKNOWN}'; country, year and the raw fields are still tested.")
+        labels = exc.labels
 
-    columns = {"host": {}, "niche": {}, "country": {}}
+    columns = {v: {} for v in VARIABLES}
     for acc in genomes:
         attrs = meta.get(acc, {})
-        columns["host"][acc], columns["niche"][acc] = labels.get(_llm_key(attrs), (UNKNOWN, UNKNOWN))
-        columns["country"][acc] = country_and_year(attrs)[0]
+        columns["host"][acc], columns["niche"][acc] = (labels.get(_llm_key(attrs))
+                                                       or earlier.get(acc, (UNKNOWN, UNKNOWN)))
+        columns["country"][acc], year = country_and_year(attrs)
+        columns["year"][acc] = year or UNKNOWN
+        for k in LLM_FIELDS:  # ponytail: raw text compared as-is (lowercased); "missing" etc. become unknown
+            value = attrs.get(k, "").strip().lower()
+            columns[f"raw_{k}"][acc] = UNKNOWN if value in MISSING else value
     # Written beside the results and moved in together once every table is there, so that neither a
     # failure above nor one in here leaves a mix of this run's files and an earlier run's.
     with tempfile.TemporaryDirectory(dir=out, prefix="niche_") as scratch:
@@ -305,6 +338,17 @@ def _self_test():
     assert stat == 0 and v == 0 and p == 1
     assert country_and_year({"geo_loc_name": "United Kingdom: Scotland", "collection_date": "2018"}) == ("United Kingdom", "2018")
     assert country_and_year({"geo_loc_name": "missing", "collection_date": "not collected"}) == (UNKNOWN, "")
+    # A labeler that fails (Claude refusing) still leaves the country, year and raw-field tests.
+    import tempfile
+    def refuse(species, keys):
+        raise ClaudeRefused("Claude declined to label these records")
+    with tempfile.TemporaryDirectory() as tmp:
+        with open(Path(tmp) / "ecotype_membership.csv", "w", newline="") as f:
+            csv.writer(f).writerows([["file", "ecotype", "taxon"], *(["full_core_genome_results.xml", e, a] for a, e in eco.items())])
+        meta = {a: {"geo_loc_name": "Kenya" if e == "1" else "Peru", "host": "cattle"} for a, e in eco.items()}
+        assert run_niche_analysis(tmp, "X", labeler=refuse, fetcher=lambda accs: meta)
+        rows = {r["variable"]: r for r in csv.DictReader(open(Path(tmp) / "ecotype_niche_association.csv"))}
+        assert rows["country"]["cramers_v"] == "1.0" and rows["niche"]["chi2"] == "", rows
     print("self-test passed")
 
 

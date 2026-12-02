@@ -311,7 +311,7 @@ No configuration is needed if you use the bundled EcoSim. To use your own copy, 
 
 ### Graphical interface
 
-The window collects the common `pipeline.py` options and runs it for you, so you do not need to assemble a command. Some options exist only on the command line: `--oversample`, `--no-dedup`, `--mask-recombination`, `--gene-counts`, `--per-replicate-trees`, `--shared-tree`, `--gmyc`, `--med`, `--adaptml`, `--gene-content` and `--no-auto-outgroup`.
+The window collects the common `pipeline.py` options and runs it for you, so you do not need to assemble a command. Some options exist only on the command line: `--oversample`, `--no-dedup`, `--mask-recombination`, `--gene-counts`, `--per-replicate-trees`, `--shared-tree` and `--no-auto-outgroup`.
 
 ```bash
 python ui/ui.py
@@ -341,8 +341,8 @@ Run it with the `ecotype` environment active (`conda activate ecotype`).
 | Outgroup ID | `--outgroup-id` (force a tree leaf) |
 | Setup only | `--setup-only` (create folders and stop) |
 | **Analysis** box | Clone threshold (`--clone-threshold`), Full core genome comparison (`--no-full-core` when unchecked), every gene at the 1-gene level (`--each-gene`), double-precision trees (`--double-precision`, which is the default; `--no-double-precision` when unchecked), replicates per gene count (`--replicates`) |
-| **Extra analyses** box | ANI within vs. between ecotypes (`--ani`), source papers with Claude summaries (`--papers`), ecotype x host/niche (`--niche`). These run after step 10, so they need Stop step 10; ANI also needs start step 1 or 2 (or an existing `fastani.tsv`) |
-| **Other delimitation methods** box | TreeCluster with its default thresholds (`--treecluster`), mPTP (`--mptp`), fastbaps (`--fastbaps`), PopPUNK (`--poppunk`) and PopCOGenT (`--popcogent`). Each needs its tool installed (see [All options](#all-options)). The first three need a run that includes step 6, the last two a start at step 1 or 2 |
+| **Extra analyses** box | ANI within vs. between ecotypes (`--ani`), source papers with Claude summaries (`--papers`), ecotype x host/niche (`--niche`), gene content x ecotype (`--gene-content`). These run after step 10, so they need Stop step 10; ANI also needs start step 1 or 2 (or an existing `fastani.tsv`) |
+| **Other delimitation methods** box | GMYC (`--gmyc`), MED (`--med`), AdaptML (`--adaptml`, after step 10), TreeCluster with its default thresholds (`--treecluster`), mPTP (`--mptp`), fastbaps (`--fastbaps`), PopPUNK (`--poppunk`) and PopCOGenT (`--popcogent`). Each needs its tool installed (see [All options](#all-options)). TreeCluster, mPTP and fastbaps need a run that includes step 6, PopPUNK and PopCOGenT a start at step 1 or 2 |
 | **Outputs to keep** box | One checkbox per `--keep` item (see [Outputs](#outputs)). Unchecking a default adds `--discard`, checking an extra one adds `--keep` |
 
 **Run:** **Run pipeline** starts one job at a time. The status line next to the buttons shows the current step and elapsed time, and the progress bar below counts genomes during Bakta and replicates during EcoSim (it pulses during steps that don't report a count). The working directory and Bakta database folder are remembered between launches (in `~/.ecotype_ui.json`). The log is the same output as the terminal, including the quoted command so you can replay it, with step headers in bold and errors and warnings in color. **Open results folder** opens the results once a run finishes, and **Open interactive tree** opens the ecotype tree in your browser (with a CSV batch, you pick which species). **Stop** ends the job and leaves partial output on disk so you can raise **Start step** and continue; a run that ends at **Stop after step** keeps what the next step needs, so it can be resumed the same way. Closing the window while a run is going asks before it stops the job.
@@ -385,7 +385,7 @@ This writes `species_outgroups.csv`. Rows that already have an outgroup are left
 
 ### On Modal (cloud Linux)
 
-`modal_app.py` runs the same `pipeline.py` in a Linux container on [Modal](https://modal.com). The image holds the same `ecotype` conda env (from `environment.yml`), the `gubbins` env for `--mask-recombination` (from `environment-gubbins.yml`) and Linux builds of the EcoSim helpers (built by `tools/build_ecosim_linux.sh`). The Bakta database and all results live in Modal Volumes (`bakta-db`, `ecotype-results`), so they survive between runs and `--start-step` resumes work.
+`modal_app.py` runs the same `pipeline.py` in a Linux container on [Modal](https://modal.com). The image holds the same `ecotype` conda env (from `environment.yml`), the `gubbins` env for `--mask-recombination` (from `environment-gubbins.yml`) and Linux builds of the EcoSim helpers (built by `tools/build_ecosim_linux.sh`). The Bakta database and all results live in Modal Volumes (`bakta-db`, `ecotype-results-v2`), so they survive between runs and `--start-step` resumes work.
 
 Run these commands with the `ecotype` environment active (`conda activate ecotype`), and install `modal` into it: the batch command reads the CSV with `pipeline.py`, which needs that environment's packages on your computer as well.
 
@@ -394,18 +394,24 @@ pip install modal && modal setup   # one-time: installs the client, logs in
 modal run modal_app.py::download_bakta_db                      # one-time; add --light for db-light (then pass --db db-light)
 
 modal run --detach modal_app.py --species "Treponema pallidum" --outgroup "Treponema paraluiscuniculi" --extra "--sample-size 10"   # --detach required; returns at once
-modal run modal_app.py --csv-file species.csv                  # one container per row, all in parallel; stays attached (see below)
+modal run --detach modal_app.py --csv-file species.csv --extra "--niche --papers --keep annotations,core_alignment"   # one container per row, all in parallel; --detach required
 
-modal volume get ecotype-results Treponema_pallidum/ecosim_output_core_gene_alignment .
+modal volume get ecotype-results-v2 Treponema_pallidum/ecosim_output_core_gene_alignment .
 ```
 
 `--extra` passes any other `pipeline.py` flags, e.g. `--extra "--start-step 8 --outgroup-id outgroup"`. Each container gets 16 CPUs and 64 GB RAM (`CPUS` / `MEMORY_MB` at the top of `modal_app.py`) and a 24-hour limit, which is Modal's maximum. If a run fails, whatever it wrote is kept in the volume.
 
-**The batch command stays attached.** It waits until every species has ended and only then prints one line per row, `ok` or `failed`. If the terminal closes, the connection drops or the computer sleeps, Modal treats the client as gone after a few minutes and stops every container. Do not rely on `--detach` to prevent this for a batch: Modal only promises to keep alive the last function a detached command started, which is why only the single-species command uses it. Start a batch from a machine that stays awake and online until it ends (a server or cloud VM, inside `tmux`), or start the species one at a time with the single-species command.
+**The batch command returns at once.** It hands every row to Modal with `spawn` and prints one call ID per row; with `--detach` the containers keep running after the command exits, so the terminal can close and the computer can sleep (a 97-species batch ran this way for 19 hours). Without `--detach`, Modal stops every container when the command returns. Nothing prints an `ok` or `failed` per row at the end, and the Modal dashboard shows a species whose `pipeline.py` failed as a successful call (so that Modal does not retry it). Each species instead gets a file in the volume's `run_status/` folder when its run ends: `<Species_name>.ok` or `<Species_name>.failed`, holding `pipeline.py`'s exit code. `modal volume ls ecotype-results-v2 run_status` lists the whole batch; a species with neither file is still running, or its container timed out or was lost. The log of a failed run is on the dashboard or in `modal app logs <app id>`.
 
-After a disconnect the per-row lines are never printed, and no file lists which rows finished. What the containers had written is still in the volume, which Modal saves every few seconds: a species that finished has an `ecotype_summary.csv` in its results folder (`modal volume ls ecotype-results <Species_name>/ecosim_output_core_gene_alignment`), and the Modal dashboard shows which containers succeeded. Running the same CSV again starts every row at step 1, the finished ones included. Genomes that already have a Bakta annotation in the volume are not annotated again, so a species cut off during annotation loses little, while one that had got past Panaroo, or had finished, is redone in full.
+A container that times out or is lost (preempted, say) is started once more from step 1 (`retries=1`). A run that ends with `pipeline.py` failing is not: it would fail the same way again. Genomes that already have a Bakta annotation in the volume are not annotated again if the run keeps them (`--keep annotations`), but Panaroo and everything after it are redone. Modal can preempt any container; launching with `ECOTYPE_NONPREEMPTIBLE=1` in the environment avoids that at three times the price. Running the same CSV again starts every row at step 1, the finished ones included.
 
-Some optional analyses do not work on Modal. No Anthropic key reaches the container, so a run with `--niche` or `--adaptml` stops as soon as it starts, and `--papers` writes its tables without the Claude summaries. R and the delimitation tools that are not in `environment.yml` are not in the image either, so a run with `--gmyc`, `--fastbaps`, `--treecluster`, `--mptp`, `--poppunk` or `--popcogent` stops as soon as it starts too. Use a local run for those. `--niche` and `--papers` can also be run on your own computer afterwards, on the results you download (see [Running steps on their own](#running-steps-on-their-own)).
+The optional analyses run on Modal too. `ANTHROPIC_API_KEY` and `NCBI_API_KEY` from the repository's `.env` are sent to the containers as a Modal secret, so `--niche`, `--adaptml` and the `--papers` summaries find the key there. Nothing else in `.env` is sent: a local `ECOSIM_DIR` or `ECOSIM_JAR` would replace the image's EcoSim. The image also holds PopPUNK and TreeCluster (a `delimitation` conda env), mPTP (built from source) and R with fastbaps, ape and splits (a `fastbaps` env), so `--poppunk`, `--treecluster`, `--mptp`, `--fastbaps` and `--gmyc` work, beside `--ani`, `--med` and `--gene-content`, which need nothing extra:
+
+```bash
+modal run --detach modal_app.py --csv-file species.csv --extra "--niche --papers --ani --gene-content --gmyc --med --adaptml --treecluster --mptp --fastbaps --poppunk --keep annotations,core_alignment"
+```
+
+Only `--popcogent` is missing: PopCOGenT needs a 2017 conda environment, Mugsy and Infomap 0.18 installed by hand, and it aligns every pair of genomes, which at 200 genomes does not fit in a container's 24 hours. Use a local run for it.
 
 ### Resuming
 
@@ -721,6 +727,7 @@ steps/             One module per pipeline step, each also runnable on its own
 ui/                Desktop window
   ui.py                     The common pipeline.py options, live log, Start/Stop
   test_ui.py                Unit tests for the window's validation and commands
+                            (run from ui/: `cd ui && python -m unittest test_ui`)
 
 tools/             Bundled EcoSim
   ecosim.jar, bin/          EcoSim and its native helpers (macOS arm64)
@@ -746,6 +753,7 @@ tools/             Bundled EcoSim
 | `EcoSim jar not found` / `Java not found` | Install Java 8+. Set `ECOSIM_JAR` if you moved the jar |
 | EcoSim fails on Intel Macs | The bundled `tools/bin/` helpers are Apple Silicon only. Point `ECOSIM_DIR` at a directory with binaries for your platform |
 | A batch row failed | Look for `Row N failed` in the output, fix the problem, then rerun that species with `--species` |
+| A species failed in a Modal batch | `modal volume ls ecotype-results-v2 run_status` lists it as `<Species_name>.failed`. Read its log on the Modal dashboard (the call shows as successful) or with `modal app logs <app id>`, fix the problem, then rerun that species with `--species` |
 
 ---
 
