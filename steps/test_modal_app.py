@@ -58,5 +58,27 @@ class BatchTest(unittest.TestCase):
         self.assertIn("Row 3 Fake beta: started as fc-2", out.getvalue())
 
 
+class RunSpeciesTest(unittest.TestCase):
+    def setUp(self):
+        with mock.patch.dict(sys.modules, {"modal": fake_modal([])}):
+            sys.modules.pop("modal_app", None)
+            self.modal_app = importlib.import_module("modal_app")
+        sys.modules.pop("modal_app", None)
+
+    def test_a_pipeline_failure_is_not_raised_for_modal_to_retry(self):
+        import subprocess
+        failed = subprocess.CalledProcessError(2, "pipeline.py")
+        with mock.patch.object(self.modal_app.subprocess, "run", side_effect=failed), \
+                mock.patch.object(self.modal_app, "results") as results, contextlib.redirect_stderr(io.StringIO()):
+            self.modal_app.run_species.raw_function("Fake alpha")
+        results.commit.assert_called_once()
+
+    def test_only_the_api_keys_are_sent_from_the_env_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / ".env").write_text("ANTHROPIC_API_KEY=a\nECOSIM_DIR=/Users/me/ecosim\nECOSIM_JAR=/x.jar\n")
+            with mock.patch.object(self.modal_app, "HERE", Path(d)):
+                self.assertEqual(self.modal_app._api_keys(), {"ANTHROPIC_API_KEY": "a"})
+
+
 if __name__ == "__main__":
     unittest.main()

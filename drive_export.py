@@ -16,10 +16,11 @@ app = modal.App("ecotype-drive-export")
 image = modal.Image.debian_slim().apt_install("rclone")
 results = modal.Volume.from_name("ecotype-results-v2", version=2)
 
-# Per species: EcoSim output (incl. the interactive tree HTML), pangenome, rerooted trees, run info.
+# Per species: EcoSim output (incl. the interactive tree HTML), pangenome, rerooted trees, run info,
+# and the other tools' results (TreeCluster, mPTP, fastbaps, PopPUNK in delimitation/; MED in med_output_*/).
 # Annotations and leftover work folders are not matched, nor is smoke/ (one level deeper).
 FILTERS = [f"--include=/*/{p}" for p in (
-    "ecosim_output_core_gene_alignment/**", "pangenome/**", "rerooted_trees/**",
+    "ecosim_output_core_gene_alignment/**", "pangenome/**", "rerooted_trees/**", "delimitation/**", "med_output_*/**",
     "outgroup.json", "run_parameters.json")]
 
 

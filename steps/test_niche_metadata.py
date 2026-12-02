@@ -71,5 +71,43 @@ class PartialAnswerTest(unittest.TestCase):
         self.assertNotIn("Warning", log)
 
 
+class RefusalTest(unittest.TestCase):
+    """A refusal partway through cost the labels of every request before it, and a refusal on a re-run
+    replaced the labels an earlier run had paid for with 'unknown'."""
+
+    def test_a_refused_request_keeps_the_labels_of_the_others(self):
+        def create(**request):
+            if "source 5" in request["messages"][0]["content"]:
+                return types.SimpleNamespace(stop_reason="refusal", content=[])
+            lines = request["messages"][0]["content"].rsplit("\n\n", 1)[1].splitlines()
+            text = json.dumps({"labels": [{"id": i, "host": "human", "niche": "blood"} for i in range(len(lines))]})
+            return types.SimpleNamespace(stop_reason="end_turn", content=[types.SimpleNamespace(type="text", text=text)])
+        client = types.SimpleNamespace(beta=types.SimpleNamespace(messages=types.SimpleNamespace(create=create)))
+        with mock.patch.dict(sys.modules, {"anthropic": types.SimpleNamespace(Anthropic=lambda: client)}), \
+                mock.patch.object(niche_metadata, "CHUNK", 4), contextlib.redirect_stdout(io.StringIO()), \
+                self.assertRaises(niche_metadata.ClaudeRefused) as refused:
+            label_with_claude("Test species", KEYS)
+        # KEYS 4-7 were in the refused request; the requests before and after it are kept.
+        self.assertEqual(sorted(refused.exception.labels), sorted(KEYS[:4] + KEYS[8:]))
+
+    def test_a_refusal_on_a_rerun_keeps_the_earlier_runs_labels(self):
+        import csv
+        import tempfile
+        from pathlib import Path
+        eco = {f"GCA_{i}": str(1 + i % 2) for i in range(6)}
+        meta = {a: {"isolation_source": f"source {a}"} for a in eco}
+        def answer(species, keys):
+            return {k: ("cattle", "blood") for k in keys}
+        def refuse(species, keys):
+            raise niche_metadata.ClaudeRefused("Claude declined", {keys[0]: ("pig", "skin")})
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
+            with open(Path(tmp) / "ecotype_membership.csv", "w", newline="") as f:
+                csv.writer(f).writerows([["file", "ecotype", "taxon"], *(["full_core_genome_results.xml", e, a] for a, e in eco.items())])
+            niche_metadata.run_niche_analysis(tmp, "X", labeler=answer, fetcher=lambda accs: meta)
+            niche_metadata.run_niche_analysis(tmp, "X", labeler=refuse, fetcher=lambda accs: meta)
+            rows = list(csv.DictReader(open(Path(tmp) / "genome_metadata.csv")))
+        self.assertEqual([(r["host"], r["niche"]) for r in rows], [("pig", "skin")] + [("cattle", "blood")] * 5)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -640,12 +640,13 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
     if start_step <= 5:
         _drop_stale_trees(sorted_fasta, [unrooted_tree], "full-alignment tree", cap=tree_cap)
         # The same leaf names can carry other sequences (another outgroup genome, a re-run Panaroo), so a
-        # cached tree is reused only for the sorted FASTA it was built from, as run_gubbins reuses its results.
+        # cached tree is reused only for the sorted FASTA it was built from, as run_gubbins reuses its results,
+        # and at the same precision: so a change of --double-precision drops the rarefaction trees too.
         tree_stamp = f"{unrooted_tree}.sha256"
-        checksum = _sha256(sorted_fasta)
+        checksum = _sha256(sorted_fasta) + (" double-precision" if double_precision else "")
         if not (os.path.exists(tree_stamp) and Path(tree_stamp).read_text().strip() == checksum):
             for cached in (unrooted_tree, temp_rare_trees, rarefaction_tree_dir):
-                _cleanup(cached, "cached tree(s) not recorded as built on this sorted FASTA")
+                _cleanup(cached, "cached tree(s) not recorded as built on this sorted FASTA at this precision")
         if os.path.exists(unrooted_tree) and os.path.getsize(unrooted_tree) > 0:
             print(f"\n--- Skipping Step 5: Existing tree found for {species_name} ---")
         else:
@@ -1183,8 +1184,8 @@ def collect_provenance(db_path, args=None):
 STEP_SETTINGS = {
     2: ("db", "bakta_db", "ani", "poppunk", "popcogent"),
     4: ("no_dedup", "clone_threshold", "mask_recombination", "outgroup_id"),
-    6: ("treecluster", "mptp", "fastbaps"),
-    7: ("gene_counts", "replicates", "each_gene", "no_full_core", "shared_tree"),
+    6: ("treecluster", "mptp", "fastbaps", "double_precision"),  # 6, not 5: the step-5 tree is done by then
+    7: ("gene_counts", "replicates", "each_gene", "no_full_core", "shared_tree", "double_precision"),
     8: ("gmyc", "med"),
 }
 

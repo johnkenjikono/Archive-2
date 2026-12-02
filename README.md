@@ -725,6 +725,7 @@ steps/             One module per pipeline step, each also runnable on its own
 ui/                Desktop window
   ui.py                     The common pipeline.py options, live log, Start/Stop
   test_ui.py                Unit tests for the window's validation and commands
+                            (run from ui/: `cd ui && python -m unittest test_ui`)
 
 tools/             Bundled EcoSim
   ecosim.jar, bin/          EcoSim and its native helpers (macOS arm64)

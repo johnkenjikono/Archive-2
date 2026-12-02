@@ -67,6 +67,16 @@ image = (
     .add_local_file(HERE / "tools" / "ecosim.jar", "/repo/tools/ecosim.jar")
 )
 
+def _api_keys():
+    """The API keys from the repo's .env, and nothing else in it. {} in the container, which has no .env."""
+    if not (HERE / ".env").is_file():
+        return {}
+    from steps.dotenv import dotenv_values
+
+    values = dotenv_values(HERE / ".env")
+    return {k: values[k] for k in ("ANTHROPIC_API_KEY", "NCBI_API_KEY") if k in values}
+
+
 app = modal.App("ecotype-pipeline", image=image)
 bakta_db = modal.Volume.from_name("bakta-db", create_if_missing=True)
 # v2: a v1 Volume is only recommended for 5 concurrent writers and caps at 500,000 files; a batch has far more of both.
@@ -87,9 +97,12 @@ def download_bakta_db(light: bool = False):
 @app.function(
     volumes={"/bakta": bakta_db, "/results": results},
     cpu=CPUS, memory=MEMORY_MB, timeout=TIMEOUT,
-    secrets=[modal.Secret.from_dotenv(__file__)],  # the repo's .env: ANTHROPIC_API_KEY, NCBI_API_KEY
-    # One more attempt after a timeout or a lost container. Bakta skips genomes it already annotated, but
-    # only while intermediate_bakta/ is still there: pass --keep annotations so a late retry stays cheap.
+    # Only these two keys from the repo's .env: the rest (ECOSIM_DIR, ECOSIM_JAR) are local paths that
+    # would replace the image's /opt/ecosim.
+    secrets=[modal.Secret.from_dict(_api_keys())],
+    # One more attempt after a timeout or a lost container; a pipeline that exits non-zero is not retried
+    # (see run_species). Bakta skips genomes it already annotated, but only while intermediate_bakta/ is
+    # still there: pass --keep annotations so a late retry stays cheap.
     retries=1,
     # Preemption restarts a run from Panaroo. ECOTYPE_NONPREEMPTIBLE=1 at launch avoids that at 3x the price.
     nonpreemptible=os.environ.get("ECOTYPE_NONPREEMPTIBLE") == "1",
@@ -103,6 +116,10 @@ def run_species(species: str, outgroup: str = "", db: str = "db", extra: str = "
         cmd += ["--outgroup", outgroup]
     try:
         subprocess.run(cmd, check=True)
+    except subprocess.CalledProcessError as e:
+        # The pipeline's own failure (a bad flag, no genomes, a step error) would fail again: report it and
+        # return, so Modal's retry is left for timeouts and lost containers.
+        print(f"pipeline.py failed for {species} (exit {e.returncode}); not retried.", file=sys.stderr)
     finally:
         results.commit()  # keep partial output on failure so --start-step can resume
 
