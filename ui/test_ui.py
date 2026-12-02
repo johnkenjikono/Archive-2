@@ -388,7 +388,7 @@ class BuildCommandTests(unittest.TestCase):
         self.assertNotIn("--discard", argv)
         self.assertNotIn("--no-full-core", argv)
         self.assertNotIn("--each-gene", argv)
-        self.assertNotIn("--double-precision", argv)
+        self.assertNotIn("--no-double-precision", argv)
         self.assertNotIn("--replicates", argv)
 
     def test_keep_and_discard_are_differences_from_defaults(self):
@@ -404,14 +404,19 @@ class BuildCommandTests(unittest.TestCase):
     def test_rarefaction_options(self):
         argv = build_command(
             FormValues(mode="species", species="X", start_step=3,
-                       full_core=False, each_gene=True, replicates=100, double_precision=True),
+                       full_core=False, each_gene=True, replicates=100),
             python_exe="python",
             pipeline_py=Path("pipeline.py"),
         )
         self.assertIn("--no-full-core", argv)
         self.assertIn("--each-gene", argv)
-        self.assertIn("--double-precision", argv)
         self.assertEqual(argv[argv.index("--replicates") + 1], "100")
+
+    def test_single_precision_trees_only_when_the_box_is_unchecked(self):
+        argv = build_command(FormValues(mode="species", species="X", double_precision=False),
+                             python_exe="python", pipeline_py=Path("pipeline.py"))
+        self.assertIn("--no-double-precision", argv)
+        self.assertNotIn("--double-precision", argv)  # the default needs no option
 
     def test_clone_threshold_only_when_changed(self):
         default = build_command(FormValues(mode="species", species="X"), "python", Path("pipeline.py"))

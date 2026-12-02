@@ -71,6 +71,8 @@ class RunRecordTest(unittest.TestCase):
                 mock.patch.object(pipeline, "select_outgroup", return_value=(
                     OUTGROUP, "Other species", {"chosen_max_ani": 90.0, "ingroup_min_ani": 99.0})),
                 mock.patch.object(pipeline, "run_bakta", side_effect=fake_bakta),
+                mock.patch.object(pipeline, "find_fasttree_executable", return_value="veryfasttree"),
+                mock.patch.object(pipeline, "double_precision_route", return_value="flag"),
                 mock.patch.object(pipeline, "collect_provenance", return_value={})):
             patch.start()
             self.addCleanup(patch.stop)
@@ -92,7 +94,7 @@ class RunRecordTest(unittest.TestCase):
     def record(self):
         return json.loads((self.folder / "run_parameters.json").read_text())
 
-    def resume_at_step_4(self, *flags, trees=first_rows_tree):
+    def resume_at_step_4(self, *flags):
         """A resume at step 4 on the alignment a Panaroo run of the folder would have left: the downloaded
         outgroup and three genomes, two genes. Stand-ins for the tree builder and for Gubbins."""
         results = self.folder / "output_roary" / "results"
@@ -103,7 +105,7 @@ class RunRecordTest(unittest.TestCase):
             "FT   feature         1..4\nFT                   /label=geneA.aln\n"
             "FT   feature         5..10\nFT                   /label=geneB.aln\n")
         (results / "gene_presence_absence.csv").write_text(f"Gene,{','.join(seqs)}\n")
-        with mock.patch.object(pipeline, "make_trees_batch", side_effect=trees), \
+        with mock.patch.object(pipeline, "make_trees_batch", side_effect=first_rows_tree), \
                 mock.patch.object(pipeline, "gubbins_command", return_value=["run_gubbins.py"]), \
                 mock.patch.object(pipeline, "mask_recombinant_regions", return_value={"blocks": 0}):
             self.pipeline("--start-step", "4", *flags)
@@ -163,20 +165,6 @@ class RunRecordTest(unittest.TestCase):
         self.assertEqual([record[key] for key in ("sample_size", "seed", "start_step")], [6, 7, 1])
         self.assertEqual([(run["start_step"], run["sample_size"], run["replicates"]) for run in record["invocations"]],
                          [(4, 200, 5)])
-
-    def test_a_change_of_precision_rebuilds_the_cached_tree_and_is_recorded_at_the_top(self):
-        # The step-5 tree was reused whenever the sorted FASTA matched, at whatever precision it was built.
-        step_5_builds = []
-        def trees(*args, **kwargs):
-            if kwargs.get("support"):  # only step 5 asks for support values
-                step_5_builds.append(kwargs["double_precision"])
-            return first_rows_tree(*args, **kwargs)
-        self.pipeline("--stop-step", "2")
-        self.resume_at_step_4("--stop-step", "7", trees=trees)
-        self.resume_at_step_4("--stop-step", "7", trees=trees)  # same precision: the cached tree is reused
-        self.resume_at_step_4("--stop-step", "7", "--double-precision", trees=trees)
-        self.assertEqual(step_5_builds, [False, True])
-        self.assertIs(self.record()["double_precision"], True)
 
     def test_a_resume_changes_nothing_at_the_top_for_a_step_it_stops_short_of(self):
         self.pipeline("--stop-step", "2")

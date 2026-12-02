@@ -5,7 +5,7 @@ One run:   modal run --detach modal_app.py --species "Treponema pallidum" --outg
            (--detach is required: the command returns at once and the run continues on Modal)
 Batch:     modal run --detach modal_app.py --csv-file species.csv --extra "--niche --papers --keep annotations,core_alignment"
            (one container per species, in parallel; returns at once, follow the runs on the Modal dashboard)
-All tools: add to --extra: --double-precision --ani --gene-content --gmyc --med --adaptml --treecluster --mptp
+All tools: add to --extra: --ani --gene-content --gmyc --med --adaptml --treecluster --mptp
            --fastbaps --poppunk   (all are in the image; a run that starts after step 2 or 6 cannot take them all)
 Results:   modal volume get ecotype-results-v2 Treponema_pallidum/ecosim_output_core_gene_alignment .
 Keys:      ANTHROPIC_API_KEY (--niche, --adaptml, --papers) and optionally NCBI_API_KEY are sent from the repo's .env.

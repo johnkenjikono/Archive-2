@@ -66,14 +66,20 @@ class Bakta(Tools):
         return sorted(cmd[cmd.index("--prefix") + 1] for cmd in self.started if "--prefix" in cmd)
 
 
-def run_main(*argv, anthropic=None, tools=None):
+def run_main(*argv, anthropic=None, tools=None, tree_builder=None, double_precision="flag"):
     """pipeline.main() as the command line runs it; returns (exit status, everything it printed).
     anthropic: the module `import anthropic` finds; None means the package is not installed.
-    tools: the Tools that stand in for subprocess.run; by default no program is installed."""
+    tools: the Tools that stand in for subprocess.run; by default no program is installed.
+    tree_builder: the tree builder the pipeline finds, whatever this machine has; by default none.
+    double_precision: how that builder gets to double precision (steps.run_trees.double_precision_route):
+    "flag" as VeryFastTree, or None for a single-precision FastTree, which cannot."""
     out = io.StringIO()
+    found = {"return_value": tree_builder} if tree_builder else {"side_effect": FileNotFoundError("no tree builder")}
     with mock.patch.object(sys, "argv", ["pipeline.py", *map(str, argv)]), \
             mock.patch.dict(sys.modules, {"anthropic": anthropic}), \
             mock.patch("subprocess.run", tools or Tools()), \
+            mock.patch.object(pipeline, "find_fasttree_executable", **found), \
+            mock.patch.object(pipeline, "double_precision_route", return_value=double_precision), \
             contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
         try:
             pipeline.main()
@@ -368,3 +374,48 @@ class EcosimHelpersTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TreeBuilderTest(unittest.TestCase):
+    """Trees are built in double precision, which a single-precision FastTree cannot do. Found at the tree
+    step, that would be after the hours of annotation."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name).resolve()
+
+    def run_steps(self, first, last, *flags, **builder):
+        return run_main("--species", "Toy species", "--workdir", self.tmp, "--no-auto-outgroup",
+                        "--outgroup-id", "outgroup", "--start-step", first, "--stop-step", last, *flags, **builder)
+
+    def test_a_single_precision_fasttree_is_refused_before_the_run(self):
+        code, out = self.run_steps(4, 6, tree_builder="/somewhere/FastTree", double_precision=None)
+        self.assertEqual(code, 2, out)
+        self.assertIn("/somewhere/FastTree", out)
+        self.assertIn("VeryFastTree", out)
+        self.assertIn("--no-double-precision", out)
+        self.assertFalse((self.tmp / "Toy_species").exists())  # refused before anything was made
+
+    def test_per_draw_trees_need_the_builder_too(self):
+        code, out = self.run_steps(7, 7, "--per-replicate-trees", tree_builder="/somewhere/FastTree",
+                                   double_precision=None)
+        self.assertEqual(code, 2, out)
+        self.assertIn("--no-double-precision", out)
+
+    def test_single_precision_can_be_asked_of_that_builder(self):
+        code, out = self.run_steps(4, 6, "--no-double-precision", tree_builder="/somewhere/FastTree",
+                                   double_precision=None)
+        self.assertNotEqual(code, 2, out)
+
+    def test_a_builder_that_can_is_not_refused(self):
+        for route in ("flag", "always"):  # VeryFastTree; a FastTree compiled in double precision
+            with self.subTest(route=route):
+                code, out = self.run_steps(4, 6, tree_builder="/somewhere/builder", double_precision=route)
+                self.assertNotEqual(code, 2, out)
+
+    def test_the_builder_is_not_checked_when_the_run_builds_no_tree(self):
+        code, out = self.run_steps(9, 9, tree_builder="/somewhere/FastTree", double_precision=None)
+        self.assertNotEqual(code, 2, out)
+        code, out = self.run_steps(7, 7, tree_builder="/somewhere/FastTree", double_precision=None)  # the shared tree
+        self.assertNotEqual(code, 2, out)

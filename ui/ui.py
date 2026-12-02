@@ -162,7 +162,7 @@ class FormValues:
     keep: frozenset[str] = field(default_factory=lambda: frozenset(DEFAULT_KEEP))
     full_core: bool = True
     each_gene: bool = False
-    double_precision: bool = False
+    double_precision: bool = True
     replicates: int = 20
     clone_threshold: float = 1e-5
     ani: bool = False
@@ -238,8 +238,8 @@ def build_command(values: FormValues, python_exe: str, pipeline_py: Path) -> lis
         argv.append("--no-full-core")
     if values.each_gene:
         argv.append("--each-gene")
-    if values.double_precision:
-        argv.append("--double-precision")
+    if not values.double_precision:
+        argv.append("--no-double-precision")
     if values.replicates != 20:
         argv.extend(["--replicates", str(values.replicates)])
     if values.clone_threshold != 1e-5:
@@ -546,7 +546,7 @@ def main() -> None:
             self.keep_vars = {name: tk.BooleanVar(value=name in DEFAULT_KEEP) for name in KEEP_ITEMS}
             self.full_core_var = tk.BooleanVar(value=True)
             self.each_gene_var = tk.BooleanVar(value=False)
-            self.double_precision_var = tk.BooleanVar(value=False)
+            self.double_precision_var = tk.BooleanVar(value=True)
             self.replicates_var = tk.StringVar(value="20")
             self.clone_threshold_var = tk.StringVar(value="1e-5")
 
@@ -654,12 +654,13 @@ def main() -> None:
                 ttk.Checkbutton(analysis, text="1-gene level: run every core gene (slow)",
                                 variable=self.each_gene_var)
             ).grid(row=1, column=0, columnspan=2, sticky="w", padx=4, pady=2)
-            self._row(analysis, 2, "Replicates per gene count", self.replicates_var)
-            self._row(analysis, 3, "Clone threshold (divergence)", self.clone_threshold_var)
             self._track(
-                ttk.Checkbutton(analysis, text="Double-precision trees (accurate short branches; slower, steps 5 and 7)",
+                ttk.Checkbutton(analysis, text="Double-precision trees (uncheck only if the tree step runs out "
+                                               "of memory)",
                                 variable=self.double_precision_var)
-            ).grid(row=4, column=0, columnspan=2, sticky="w", padx=4, pady=2)
+            ).grid(row=2, column=0, columnspan=2, sticky="w", padx=4, pady=2)
+            self._row(analysis, 3, "Replicates per gene count", self.replicates_var)
+            self._row(analysis, 4, "Clone threshold (divergence)", self.clone_threshold_var)
 
             extras = ttk.LabelFrame(self.advanced_frame, text="Extra analyses (after step 10)")
             extras.pack(fill="x", pady=6)

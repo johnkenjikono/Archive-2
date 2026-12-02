@@ -109,7 +109,10 @@ def reroot_tree_by_first_fasta(fasta_file, tree_file, output_rooted_tree, outgro
     # 4. Save the new rooted tree
     print(f"Saving rerooted tree to {output_rooted_tree}")
     try:
-        Phylo.write(tree, output_rooted_tree, "newick")
+        # Ten decimals, whatever Biopython's default is (five up to 1.87, eight significant digits from 1.88):
+        # five would write every branch shorter than 0.000005 as zero, which is ten substitutions on a
+        # two-megabase alignment, and a double-precision tree is built to keep exactly those branches.
+        Phylo.write(tree, output_rooted_tree, "newick", format_branch_length="%1.10f")
         print("✅ Done! Tree successfully rerooted and ready for EcoSim!")
         return True
     except Exception as e:
