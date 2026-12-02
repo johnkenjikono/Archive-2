@@ -576,11 +576,25 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
     # A tree on disk of the other precision. Steps 6 and 7 would root it, build the per-draw trees beside it and
     # hand it to EcoSim, with a run record that says the precision asked for; step 5 builds it again.
     wanted = "double" if double_precision else "single"
+    # A FastTree compiled in double precision (EcoSim's) has no single-precision mode: a run that asks for
+    # single precision gets nine-decimal trees from it, so those are the ones it keeps.
+    forced_double = False
+    if not double_precision:
+        try:
+            forced_double = double_precision_route(find_fasttree_executable(double_precision=False)) == "always"
+        except FileNotFoundError:
+            pass  # no builder: a step that builds a tree says so itself
+        if forced_double:
+            wanted = "double"
     built = tree_precision(unrooted_tree) or tree_precision(support_tree)
     if not missing and start_step in (6, 7) and built not in (None, wanted):
-        missing = (f"the tree of the earlier run was built in {built} precision, and this run asks for {wanted} "
-                   f"precision{' (the default)' if double_precision else ''}. Start at step 5 to build it again, or "
-                   f"{'pass' if double_precision else 'leave out'} --no-double-precision to go on with that tree.")
+        if forced_double:
+            advice = "its tree builder only builds in double precision. Start at step 5 to build it again."
+        else:
+            advice = (f"this run asks for {wanted} precision{' (the default)' if double_precision else ''}. "
+                      f"Start at step 5 to build it again, or {'pass' if double_precision else 'leave out'} "
+                      "--no-double-precision to go on with that tree.")
+        missing = f"the tree of the earlier run was built in {built} precision, and {advice}"
     if missing:
         print(f"Error: cannot start at step {start_step}: {missing}", file=sys.stderr)
         sys.exit(1)
@@ -709,12 +723,12 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
         thresholds = treecluster_thresholds(treecluster) if treecluster is not None else []
         if thresholds and os.path.isdir(delim_dir):
             clear_treecluster(delim_dir)  # an earlier run's thresholds may not be this run's
-        for name, wanted, run in (
+        for name, enabled, run in (
                 *((f"TreeCluster (threshold {t:g})", True,
                    lambda t=t: run_treecluster(rerooted_tree, delim_dir, t, og, clone_map_path)) for t in thresholds),
                 ("mPTP", mptp, lambda: run_mptp(rerooted_tree, delim_dir, og, clone_map_path)),
                 ("fastbaps", fastbaps, lambda: run_fastbaps(sorted_fasta, delim_dir, og, clone_map_path))):
-            if wanted:
+            if enabled:
                 print(f"\n--- 6b. {name} ---")
                 try:
                     os.makedirs(delim_dir, exist_ok=True)

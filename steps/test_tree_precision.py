@@ -63,6 +63,13 @@ class TreePrecisionTest(unittest.TestCase):
         patch = mock.patch.object(pipeline, "make_trees_batch", self.builder)
         patch.start()
         self.addCleanup(patch.stop)
+        # VeryFastTree unless a test says otherwise, whatever builder this machine has.
+        self.route = "flag"
+        for name, stand_in in (("find_fasttree_executable", lambda **_: "/somewhere/builder"),
+                               ("double_precision_route", lambda exe: self.route)):
+            patch = mock.patch.object(pipeline, name, stand_in)
+            patch.start()
+            self.addCleanup(patch.stop)
 
     def run_steps(self, first, last, errors=None, **kwargs):
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(errors or io.StringIO()):
@@ -147,6 +154,30 @@ class TreePrecisionTest(unittest.TestCase):
         stale.write_text("(outgroup:0.00048,a:0.00048,b:0.00048,c:0.00048);\n")  # an interrupted single-precision run's
         self.run_steps(7, 7, shared_tree=False)
         self.assertEqual(tree_precision(stale), "double")
+
+    def test_a_builder_with_no_single_precision_mode_keeps_its_trees_for_no_double_precision(self):
+        # EcoSim's FastTree writes nine decimals however it is asked, so its trees are what such a run wants.
+        self.run_steps(4, 7, shared_tree=False)
+        draw = self.draw_trees / "sim_species_g1_t1_tree.nwk"
+        built = (self.unrooted.stat().st_mtime_ns, draw.stat().st_mtime_ns)
+        self.route = "always"
+        self.run_steps(5, 7, shared_tree=False, double_precision=False)
+        self.assertEqual((self.unrooted.stat().st_mtime_ns, draw.stat().st_mtime_ns), built)
+        self.assertEqual(self.builder.asked, ["double", "double", "single"])  # 7b found every tree there
+
+    def test_a_double_precision_tree_is_not_refused_when_the_builder_has_no_single_precision_mode(self):
+        self.run_steps(4, 5)
+        self.route = "always"
+        self.run_steps(6, 6, double_precision=False)
+        self.assertTrue(self.rooted.exists())
+
+    def test_a_delimitation_method_at_step_6_leaves_the_per_draw_trees_of_the_right_precision(self):
+        self.run_steps(4, 7, shared_tree=False)
+        draw = self.draw_trees / "sim_species_g1_t1_tree.nwk"
+        built = draw.stat().st_mtime_ns
+        with mock.patch.object(pipeline, "run_mptp"):
+            self.run_steps(6, 7, shared_tree=False, mptp=True)
+        self.assertEqual(draw.stat().st_mtime_ns, built)
 
     def test_step_8_says_when_the_tree_it_runs_on_is_single_precision(self):
         # A finished run from before this option: its results, its rooted tree and the builder's own tree.
