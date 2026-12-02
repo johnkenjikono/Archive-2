@@ -24,6 +24,9 @@ HERE = Path(__file__).parent
 CPUS = 16
 MEMORY_MB = 64 * 1024  # each parallel Bakta job loads its own db indexes
 TIMEOUT = 24 * 60 * 60  # Modal's maximum
+# <Species_name>.ok or .failed per species, holding pipeline.py's exit code; no file: still running, or the
+# container timed out or was lost. `modal volume ls ecotype-results-v2 run_status` shows a batch at a glance.
+STATUS_DIR = Path("/results/run_status")
 
 image = (
     # Same environment.yml as a local install; run_species and the db download use it via `conda run`.
@@ -114,14 +117,23 @@ def run_species(species: str, outgroup: str = "", db: str = "db", extra: str = "
            *shlex.split(extra)]
     if outgroup:
         cmd += ["--outgroup", outgroup]
+    name = species.replace(" ", "_")  # as pipeline.py names the species folder
+    STATUS_DIR.mkdir(parents=True, exist_ok=True)
+    for old in ("ok", "failed"):  # an earlier run's outcome must not stand for this one
+        (STATUS_DIR / f"{name}.{old}").unlink(missing_ok=True)
+    results.commit()
+    code = 0
     try:
         subprocess.run(cmd, check=True)
     except subprocess.CalledProcessError as e:
-        # The pipeline's own failure (a bad flag, no genomes, a step error) would fail again: report it and
+        # The pipeline's own failure (a bad flag, no genomes, a step error) would fail again: record it and
         # return, so Modal's retry is left for timeouts and lost containers.
-        print(f"pipeline.py failed for {species} (exit {e.returncode}); not retried.", file=sys.stderr)
+        code = e.returncode
+        print(f"pipeline.py failed for {species} (exit {code}); not retried.", file=sys.stderr)
     finally:
         results.commit()  # keep partial output on failure so --start-step can resume
+    (STATUS_DIR / f"{name}.{'failed' if code else 'ok'}").write_text(f"exit {code}\n")
+    results.commit()
 
 
 @app.local_entrypoint()

@@ -65,13 +65,21 @@ class RunSpeciesTest(unittest.TestCase):
             self.modal_app = importlib.import_module("modal_app")
         sys.modules.pop("modal_app", None)
 
-    def test_a_pipeline_failure_is_not_raised_for_modal_to_retry(self):
-        import subprocess
-        failed = subprocess.CalledProcessError(2, "pipeline.py")
-        with mock.patch.object(self.modal_app.subprocess, "run", side_effect=failed), \
-                mock.patch.object(self.modal_app, "results") as results, contextlib.redirect_stderr(io.StringIO()):
+    def run_species(self, outcome, status_dir):
+        """run_species for "Fake alpha" with subprocess.run doing outcome; the status files it leaves."""
+        with mock.patch.object(self.modal_app.subprocess, "run", side_effect=outcome), \
+                mock.patch.object(self.modal_app, "results"), \
+                mock.patch.object(self.modal_app, "STATUS_DIR", status_dir), contextlib.redirect_stderr(io.StringIO()):
             self.modal_app.run_species.raw_function("Fake alpha")
-        results.commit.assert_called_once()
+        return {p.name: p.read_text() for p in status_dir.iterdir()}
+
+    def test_a_pipeline_failure_is_recorded_and_not_raised_for_modal_to_retry(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(self.run_species(None, Path(d)), {"Fake_alpha.ok": "exit 0\n"})
+            # A rerun that fails replaces the earlier run's outcome.
+            failed = subprocess.CalledProcessError(2, "pipeline.py")
+            self.assertEqual(self.run_species(failed, Path(d)), {"Fake_alpha.failed": "exit 2\n"})
 
     def test_only_the_api_keys_are_sent_from_the_env_file(self):
         with tempfile.TemporaryDirectory() as d:
