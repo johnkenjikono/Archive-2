@@ -1626,6 +1626,13 @@ class RarefactionRunsTest(unittest.TestCase):
                       "does a machine that goes down) therefore runs again only the replicates that finished after the "
                       "last save", section("### Resuming"))
 
+    def test_the_outputs_name_the_ecotype_bootstraps_columns_and_its_gene_number(self):
+        outputs = section("## Outputs")
+        self.assertIn(f"├── {rarefaction_counts.BOOTSTRAP_TABLE}", outputs)
+        self.assertIn("# " + ",".join(rarefaction_counts.BOOTSTRAP_COLUMNS) + ":", outputs)
+        self.assertEqual(rarefaction_counts.BOOTSTRAP_GENES, 500)
+        self.assertIn("one ecotype in a run of 500 genes", outputs)
+
     def test_a_start_at_step_10_after_a_step_7_without_its_step_8_is_refused_as_the_readme_says(self):
         status, printed, _ = self.toy.run(7, 7)
         self.assertIsNone(status, printed)
@@ -1828,6 +1835,11 @@ class RarefactionRunsTest(unittest.TestCase):
         self.assertEqual(for_the_figures["gene_counts"], [1, "all"])
         the_other_runs = "the other runs of the whole core genome"
         self.assertIn(f"all = {the_other_runs}", visualize_ecotypes._support_header(for_the_figures))
+        # The page shows the one column of the ecotype bootstrap where step 9 wrote it, and else those columns.
+        with contextlib.redirect_stdout(io.StringIO()):
+            page = write_interactive_tree(self.toy.results).read_text(encoding="utf-8")
+        self.assertEqual(json.loads(re.search(r"const DATA = (.*);\n", page).group(1))["gene_counts"], ["bootstrap"])
+        (self.toy.results / "ecotype_bootstrap.csv").unlink()
         with contextlib.redirect_stdout(io.StringIO()):
             page = write_interactive_tree(self.toy.results).read_text(encoding="utf-8")
         self.assertEqual(json.loads(re.search(r"const DATA = (.*);\n", page).group(1))["gene_counts"], [1, "all"])

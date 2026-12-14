@@ -456,6 +456,85 @@ def write_counts_table(path, rows):
     return path
 
 
+# The ecotype bootstrap (the lab's Figure 3): on the fixed tree, how often a group of genomes is demarcated as
+# one ecotype in the runs of 500 genes. Those runs are the rarefaction's own, drawn without replacement. On one
+# tree a gene subset changes only the alignment length EcoSim is told, so drawing with replacement would
+# change little: what varies from run to run is mostly EcoSim's own random numbers.
+BOOTSTRAP_GENES = 500
+BOOTSTRAP_TABLE = "ecotype_bootstrap.csv"
+BOOTSTRAP_COLUMNS = ["members", "size", "runs_as_ecotype", "runs", "share", "gene_count", "in_result"]
+
+
+def bootstrap_level(rows, method=ECOSIM):
+    """The drawn gene number the ecotype bootstrap is read from: BOOTSTRAP_GENES where it was drawn, else the
+    largest gene number drawn (the whole core genome is no sample of genes). None where none was drawn."""
+    drawn = {int(row["level"]) for row in rows if row["method"] == method and row["level"] != ALL_GENES}
+    if not drawn:
+        return None
+    return BOOTSTRAP_GENES if BOOTSTRAP_GENES in drawn else max(drawn)
+
+
+def ecotype_bootstrap(rows, method=ECOSIM, leave_out=None):
+    """(gene number, runs with a result, Counter of frozenset(members) -> the runs in which those genomes were
+    one ecotype), over the runs at bootstrap_level. leave_out: the file of a run not to count, the species'
+    result where it is one of those runs (with --no-full-core): a result is not compared with itself. None
+    where there is no such level or none of its runs has its ecotypes."""
+    level = bootstrap_level(rows, method)
+    if level is None:
+        return None
+    runs = [row["ecotypes"] for row in rows if row["method"] == method and row["level"] == str(level)
+            and row.get("ecotype_count") is not None and row.get("ecotypes") and row["file"] != leave_out]
+    if not runs:
+        return None
+    return level, len(runs), Counter(frozenset(members) for ecotypes in runs for members in ecotypes)
+
+
+def write_bootstrap_table(path, rows, result_ecotypes, method=ECOSIM, leave_out=None):
+    """BOOTSTRAP_TABLE: a line for every group of genomes that was one ecotype in a run of the bootstrap's
+    gene number, and for every ecotype of the species' result (result_ecotypes: its lists of members), also
+    one that no run had. The result's ecotypes come first, the others by how often they were found; members
+    are joined with ";". leave_out: see ecotype_bootstrap. Written whole, as the counts table is. Returns
+    (gene number, runs), or None where there are no such runs (then nothing is written and a table of an
+    earlier run is removed)."""
+    found = ecotype_bootstrap(rows, method, leave_out)
+    whole = Path(path)
+    if found is None:
+        whole.unlink(missing_ok=True)
+        return None
+    level, runs, times = found
+    result = [frozenset(members) for members in result_ecotypes]
+    others = sorted((members for members in times if members not in set(result)),
+                    key=lambda members: (-times[members], -len(members), sorted(members)))
+    tmp = whole.with_name(whole.name + ".tmp")
+    try:
+        with open(tmp, "w", newline="") as handle:
+            writer = csv.writer(handle)
+            writer.writerow(BOOTSTRAP_COLUMNS)
+            for members in result + others:
+                writer.writerow([";".join(sorted(members)), len(members), times.get(members, 0), runs,
+                                 f"{times.get(members, 0) / runs:.4f}", level, members in result])
+        tmp.replace(whole)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    return level, runs
+
+
+def read_bootstrap_table(path):
+    """What BOOTSTRAP_TABLE holds: (gene number, runs, {frozenset(members): runs as one ecotype}), or None for
+    a file that is not there or cannot be read as that table."""
+    try:
+        with open(path, newline="", encoding="utf-8-sig") as handle:
+            lines = list(csv.DictReader(handle))
+        levels = {(int(line["gene_count"]), int(line["runs"])) for line in lines}
+        if len(levels) != 1:
+            return None
+        (level, runs), = levels
+        return level, runs, {frozenset(line["members"].split(";")): int(line["runs_as_ecotype"]) for line in lines}
+    except (OSError, KeyError, TypeError, ValueError, AttributeError, csv.Error):
+        return None
+
+
 def start_ecosim(ecosim_jar, ecosim_dir, runs_dir):
     """EcoSim's step runner for a rarefaction whose work folder is runs_dir, its program compiled and ready.
     EcoSimStepsError when it cannot be (no Java compiler, a jar the program does not compile against); the

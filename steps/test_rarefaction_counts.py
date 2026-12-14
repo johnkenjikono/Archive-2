@@ -30,7 +30,9 @@ from steps.rarefaction_counts import (ALL_GENES, COUNT_COLUMNS, COUNTS_TABLE, EX
                                       OWN_TREE, STORE, choose_modal, describe_level, level_order,
                                       marks_a_chosen_replicate, modal_count, other_method_rows, read_store,
                                       replicate_plan, rows_from_result_files, run_ecosim_replicates, run_rarefaction,
-                                      start_ecosim, whole_core_runs, write_counts_table, write_store)
+                                      start_ecosim, whole_core_runs, write_counts_table, write_store,
+                                      BOOTSTRAP_COLUMNS, bootstrap_level, ecotype_bootstrap, read_bootstrap_table,
+                                      write_bootstrap_table)
 
 # The pause before EcoSim is tried again on a replicate is there for Ctrl-C (see RETRY_PAUSE). No test waits
 # for it, here or in a module that takes the stand-in for EcoSim from this one; the tests of an interrupted
@@ -1547,6 +1549,71 @@ class RunRarefactionTest(unittest.TestCase):
             path.unlink()
         self.assertEqual(self.rarefy(FakeEcoSimSteps(), levels=thirty, seed=5)[1]["file"], first)
         self.assertEqual(len(read_store(self.out / STORE)), 60)
+
+
+class BootstrapTest(unittest.TestCase):
+    """The ecotype bootstrap: how often each group of genomes was one ecotype in the runs of 500 genes."""
+
+    AB, CD, ABCD = ["a", "b"], ["c", "d"], ["a", "b", "c", "d"]
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
+        # Four runs of 500 genes: twice AB and CD, once all four together, once no result; the whole core
+        # genome's run (the species' result) and a run of one gene are no part of it.
+        self.rows = [row("500", 1, 2, ecotypes=[self.AB, self.CD]), row("500", 2, 2, ecotypes=[self.CD, self.AB]),
+                     row("500", 3, 1, ecotypes=[self.ABCD]), row("500", 4, None),
+                     row("1", 1, 4, ecotypes=[["a"], ["b"], ["c"], ["d"]]),
+                     row(ALL_GENES, 1, 2, ecotypes=[self.AB, self.CD], chosen=True)]
+
+    def test_the_level_is_500_genes_where_drawn_else_the_largest_gene_number_drawn(self):
+        self.assertEqual(bootstrap_level(self.rows), 500)
+        self.assertEqual(bootstrap_level([row("1", 1, 3), row("700", 1, 3), row("500", 1, 3)]), 500)  # not the largest
+        self.assertEqual(bootstrap_level([row("1", 1, 3), row("20", 1, 3), row("7", 1, 3), row(ALL_GENES, 1, 3)]), 20)
+        self.assertIsNone(bootstrap_level([row(ALL_GENES, 1, 3)]))  # the whole core genome is no sample of genes
+        self.assertIsNone(bootstrap_level([dict(row("500", 1, 3), method="med")]))  # Ecotype Simulation's runs only
+
+    def test_each_group_is_counted_in_the_runs_with_a_result_whatever_its_order(self):
+        level, runs, times = ecotype_bootstrap(self.rows)
+        self.assertEqual((level, runs), (500, 3))
+        self.assertEqual(times, {frozenset(self.AB): 2, frozenset(self.CD): 2, frozenset(self.ABCD): 1})
+
+    def test_a_run_that_is_the_species_result_is_not_counted(self):
+        # With --no-full-core the result is one of these runs, and a result is not compared with itself.
+        level, runs, times = ecotype_bootstrap(self.rows, leave_out="sim_species_g500_t3")
+        self.assertEqual((runs, times[frozenset(self.AB)]), (2, 2))
+        self.assertNotIn(frozenset(self.ABCD), times)
+
+    def test_the_table_lists_the_results_ecotypes_first_and_every_other_group_found(self):
+        path = self.folder / "ecotype_bootstrap.csv"
+        self.assertEqual(write_bootstrap_table(path, self.rows, [self.CD, self.AB, ["e"]]), (500, 3))
+        with open(path, newline="") as handle:
+            lines = list(csv.reader(handle))
+        self.assertEqual(lines, [BOOTSTRAP_COLUMNS,
+                                 ["c;d", "2", "2", "3", "0.6667", "500", "True"],
+                                 ["a;b", "2", "2", "3", "0.6667", "500", "True"],
+                                 ["e", "1", "0", "3", "0.0000", "500", "True"],  # an ecotype no run had
+                                 ["a;b;c;d", "4", "1", "3", "0.3333", "500", "False"]])
+        self.assertEqual(read_bootstrap_table(path),
+                         (500, 3, {frozenset(self.CD): 2, frozenset(self.AB): 2, frozenset(["e"]): 0,
+                                   frozenset(self.ABCD): 1}))
+
+    def test_without_runs_of_a_gene_number_no_table_is_written_and_one_of_an_earlier_run_goes(self):
+        path = self.folder / "ecotype_bootstrap.csv"
+        path.write_text("an earlier run's table\n")
+        self.assertIsNone(write_bootstrap_table(path, [row(ALL_GENES, 1, 2, ecotypes=[self.AB])], [self.AB]))
+        self.assertFalse(path.exists())
+        self.assertEqual(list(self.folder.iterdir()), [])
+
+    def test_a_table_that_cannot_be_read_as_one_is_none(self):
+        path = self.folder / "ecotype_bootstrap.csv"
+        for text in ("", "members,size\na;b,2\n", "members,size,runs_as_ecotype,runs,share,gene_count,in_result\n"
+                     "a;b,2,1,3,0.3,500,True\nc,1,1,4,0.25,500,True\n"):  # two different numbers of runs
+            with self.subTest(text=text[:20]):
+                path.write_text(text)
+                self.assertIsNone(read_bootstrap_table(path))
+        self.assertIsNone(read_bootstrap_table(self.folder / "none.csv"))
 
 
 class StartEcoSimTest(unittest.TestCase):

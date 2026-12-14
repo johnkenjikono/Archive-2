@@ -322,6 +322,97 @@ class InteractiveTreeDataTest(unittest.TestCase):
         self.assertIn("<title>Listeria monocytogenes · 4 genomes · 1 ecotype (full core genome)</title>", page)
 
 
+# Step 9's ecotype bootstrap for TREE (100 runs of 500 genes) and step 5's tree with its support values.
+BOOTSTRAP = ("members,size,runs_as_ecotype,runs,share,gene_count,in_result\n"
+             "a;b,2,90,100,0.9000,500,True\nc,1,100,100,1.0000,500,True\nd;e,2,0,100,0.0000,500,True\n"
+             "c2,1,40,100,0.4000,500,True\nc2;e,2,60,100,0.6000,500,False\nc;c2;d;e,4,30,100,0.3000,500,False\n")
+SUPPORT_TREE = "(outgroup:0.5,((a:0.1,b:0.2)0.95:0.1,(c:0.3,(d:0.1,(c2:0.1,e:0.2)0.40:0.1)0.70:0.1)0.88:0.1)0.99:0.1);"
+
+
+def node_members(data):
+    """The strains below each node of the page's tree, in the order of its nodes."""
+    below = [set() for _ in data["nodes"]]
+    for i in range(len(data["nodes"]) - 1, -1, -1):
+        node = data["nodes"][i]
+        if node["t"] >= 0:
+            below[i].add(data["tips"][node["t"]]["name"])
+        if node["p"] >= 0:
+            below[node["p"]] |= below[i]
+    return [frozenset(names) for names in below]
+
+
+class EcotypeBootstrapTest(unittest.TestCase):
+    """The ecotype bootstrap on the page: a value and the tree's support for every node, and one column."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name) / "Listeria_monocytogenes" / "ecosim_output_x"
+        self.folder.mkdir(parents=True)
+        write_run(self.folder)
+        (self.folder / "ecotype_bootstrap.csv").write_text(BOOTSTRAP)
+        (self.folder / "full_core_tree_support.nwk").write_text(SUPPORT_TREE)
+
+    def node(self, data, *names):
+        return data["nodes"][node_members(data).index(frozenset(names))]
+
+    def test_every_node_has_its_bootstrap_value_and_the_trees_support(self):
+        data = tree_data(self.folder)
+        self.assertEqual(data["bootstrap"], {"genes": 500, "runs": 100})
+        values = {names: (node["b"], node["s"], node["e"]) for names, node in zip(node_members(data), data["nodes"])}
+        self.assertEqual(values[frozenset("ab")], (90, 0.95, 1))
+        self.assertEqual(values[frozenset(["c2", "e"])], (60, 0.4, None))  # found in runs, not the result's
+        self.assertEqual(values[frozenset(["c", "d", "c2", "e"])], (30, 0.88, None))
+        self.assertEqual(values[frozenset(["d", "c2", "e"])], (0, 0.7, None))  # never one ecotype
+        self.assertEqual(values[frozenset(["c"])], (100, None, 2))  # a strain has no branch of its own to support
+        self.assertEqual(values[frozenset(["a", "b", "c", "d", "c2", "e"])], (0, 0.99, None))
+        # Genomes below a node count the clones collapsed into its strains (a stands for three).
+        self.assertEqual((self.node(data, "a", "b")["g"], self.node(data, "a", "b")["u"]), (4, 2))
+
+    def test_the_ecotypes_have_one_column_their_bootstrap(self):
+        data = tree_data(self.folder)
+        self.assertEqual(data["gene_counts"], ["bootstrap"])
+        self.assertEqual({row["eco"]: row["support"] for row in data["rows"]},
+                         {1: [0.9], 2: [1.0], 3: [0.0], 4: [0.4]})
+
+    def test_without_the_table_the_page_is_as_it_was(self):
+        (self.folder / "ecotype_bootstrap.csv").unlink()
+        data = tree_data(self.folder)
+        self.assertIsNone(data["bootstrap"])
+        self.assertEqual(data["gene_counts"], [1, 20])  # a column per gene number, from ecotype_support.csv
+        self.assertEqual({node["b"] for node in data["nodes"]}, {None})
+        self.assertEqual(self.node(data, "a", "b")["s"], 0.95)  # the tree's support is shown all the same
+
+    @unittest.skipUnless(NODE, "node is not installed")
+    def test_the_dots_on_the_tree_are_red_from_half_the_runs_and_green_below(self):
+        page = write_interactive_tree(self.folder)
+        data = data_in(page.read_text())
+        for at in ("", "#all"):
+            with self.subTest(at=at or "overview"):
+                dots = {int(c.get("data-n")): c.get("fill")
+                        for c in ET.fromstring(show_page(page, at=at)["drawn"]).iter("circle") if c.get("data-n")}
+                index = {names: i for i, names in enumerate(node_members(data))}
+                self.assertEqual(dots[index[frozenset("ab")]], "#c0504d")  # 90 of 100
+                self.assertEqual(dots[index[frozenset(["c", "d", "c2", "e"])]], "#5b9b5f")  # 30 of 100
+                self.assertEqual(dots[index[frozenset(["d", "c2", "e"])]], "#fff0")  # never: no colour, clickable
+        drawn = show_page(page, at="")["drawn"]
+        self.assertIn("Ecotype bootstrap (100 runs of 500 genes):", [text for text, _ in texts_of(drawn)])
+
+    @unittest.skipUnless(NODE, "node is not installed")
+    def test_a_click_on_a_node_shows_its_bootstrap_and_its_support(self):
+        page = write_interactive_tree(self.folder)
+        data = data_in(page.read_text())
+        i = node_members(data).index(frozenset(["c2", "e"]))
+        runner = PAGE_RUNNER.replace("new Function(script)();", f"new Function(script + ';showNode({i})')();")
+        done = subprocess.run([NODE, "-", str(page), "", "1100", "700"], input=runner, capture_output=True,
+                              encoding="utf-8", timeout=120)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        said = paragraphs(json.loads(done.stdout)["panel"])
+        self.assertEqual(said[:4], ["Node of the tree", "2 genomes · not an ecotype of the species' result",
+                                    "Ecotype bootstrap: one ecotype in 60 of the 100 runs of 500 genes (60%).",
+                                    "Support of this clade in the tree (SH-like, step 5): 0.4."])
+
+
 class RarefactionViewTest(unittest.TestCase):
     """The page's Rarefaction view: the counts in its data, the link to it and its route. The script is not
     run here (RarefactionViewShownTest runs it, where Node is installed), so its text is read where the data

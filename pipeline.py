@@ -42,7 +42,7 @@ from steps.rarefaction_counts import (run_rarefaction, start_ecosim, read_store,
                                       rows_from_result_files, marks_a_chosen_replicate,
                                       write_counts_table, replicate_plan, whole_core_runs, read_manifest,
                                       other_method_rows, describe_level, level_order, STORE, COUNTS_TABLE,
-                                      FIT_MODES, ALL_GENES, EXTRA_TRIES)
+                                      FIT_MODES, ALL_GENES, EXTRA_TRIES, BOOTSTRAP_TABLE, write_bootstrap_table)
 from steps.ecosim_steps import EcoSimStepsError
 from steps.run_ecosim import run_ecosim_batch, _resolve_ecosim_jar, _resolve_tree_path
 from steps.parsing import (summarize_ecotypes_in_folder, write_membership_csv, compare_to_full_core,
@@ -495,7 +495,7 @@ def _remove_earlier_ecotypes(ecosim_out_dir, plots_out_dir, results=True):
     # Step 9 rewrites the first three only sometimes; an older run's copy would be plotted against the new
     # results. Only --niche rewrites its tables, and only --ani and --gene-content theirs.
     names = ["rarefaction_comparison.csv", "rarefaction_by_gene_count.csv", "ecotype_support.csv",
-             COUNTS_TABLE, STORE, *NICHE_TABLES, *ADD_ON_TABLES]
+             BOOTSTRAP_TABLE, COUNTS_TABLE, STORE, *NICHE_TABLES, *ADD_ON_TABLES]
     if results:
         # If the new run ends without a result, the folder must not show the old one. The summary goes with
         # the result files: step 9 takes a summary without a result file for a finished run's (see there).
@@ -1385,6 +1385,17 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
                     print(("No rarefaction replicate with ecotypes" if os.path.exists(full_xml)
                            else "No full core genome result")
                           + "; skipped the rarefaction vs. full-core comparison.")
+                # The ecotype bootstrap: how often each group of genomes was one ecotype in the runs of 500
+                # genes on the one tree. It needs the stored replicates and the species' result among them.
+                if not store_gone:
+                    bootstrap_csv = os.path.join(ecosim_out_dir, BOOTSTRAP_TABLE)
+                    chosen_row = next((row for row in stored if row["method"] == "ecosim" and row.get("chosen")),
+                                      None)
+                    made = (write_bootstrap_table(bootstrap_csv, stored, chosen_row.get("ecotypes") or [],
+                                                  leave_out=chosen_row["file"]) if chosen_row
+                            else write_bootstrap_table(bootstrap_csv, [], []))
+                    if made:
+                        print(f"Ecotype bootstrap (the {made[1]} runs of {made[0]} genes) saved to {bootstrap_csv}")
             if not os.path.exists(full_xml) and os.path.exists(rarefaction_genes_path):
                 with open(rarefaction_genes_path, newline="") as f:
                     full_core_set_up = any(row.get("file") == FULL_CORE_NAME for row in csv.DictReader(f))

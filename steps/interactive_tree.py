@@ -27,9 +27,11 @@ from Bio import Phylo
 try:
     from steps.parsing import parse_ecosim_xml, load_clone_map, FULL_CORE_XML, WHOLE_CORE_LEVEL, WHOLE_CORE_SUPPORT
     from steps.visualize_ecotypes import _ecotype_colors, load_rarefaction_counts, SINGLETON_COLOR
+    from steps.rarefaction_counts import BOOTSTRAP_TABLE, read_bootstrap_table
 except ImportError:  # run as a script: python steps/interactive_tree.py
     from parsing import parse_ecosim_xml, load_clone_map, FULL_CORE_XML, WHOLE_CORE_LEVEL, WHOLE_CORE_SUPPORT
     from visualize_ecotypes import _ecotype_colors, load_rarefaction_counts, SINGLETON_COLOR
+    from rarefaction_counts import BOOTSTRAP_TABLE, read_bootstrap_table
 
 BRANCH_COLOR = "#555555"
 
@@ -53,6 +55,26 @@ def _rows(path, key):
 def _run_parameters(folder):
     path = folder.parent / "run_parameters.json"
     return json.loads(path.read_text()) if path.exists() else {}
+
+
+# The one column of the ecotype bootstrap, where step 9 has written it, in place of a column per gene number.
+BOOTSTRAP_COLUMN = "bootstrap"
+
+
+def _split_support(path):
+    """{frozenset(genomes on one side of a branch): its SH-like support} for the unrooted tree of step 5
+    (full_core_tree_support.nwk), both sides of each branch; {} where the tree is not there or unreadable."""
+    try:
+        tree = Phylo.read(str(path), "newick")
+    except (OSError, ValueError):
+        return {}
+    leaves = frozenset(t.name for t in tree.get_terminals())
+    support = {}
+    for clade in tree.find_clades():
+        if clade is not tree.root and clade.confidence is not None:
+            side = frozenset(t.name for t in clade.get_terminals())
+            support[side] = support[leaves - side] = clade.confidence
+    return support
 
 
 def write_interactive_tree(ecosim_out_dir, out_html=None):
@@ -79,6 +101,11 @@ def write_interactive_tree(ecosim_out_dir, out_html=None):
     recovery = {eco: row for eco, row in _rows(folder / "ecotype_support.csv", "ecotype").items()
                 if xml_path.name == FULL_CORE_XML and row.get("members") == members_key.get(eco)}
     params = _run_parameters(folder)
+    # The ecotype bootstrap (step 9's table, from the runs of 500 genes) and the support values of step 5's
+    # tree, for every node: both are read by the genomes below a node, so the trees' rooting and numbering do
+    # not matter. A click on a node shows them.
+    boot = read_bootstrap_table(folder / BOOTSTRAP_TABLE)
+    split_support = _split_support(folder / "full_core_tree_support.nwk")
     ecotype_of = {m: eco["number"] for eco in result["ecotypes"] for m in eco["members"]}
     palette = _ecotype_colors(result)
 
@@ -123,14 +150,25 @@ def write_interactive_tree(ecosim_out_dir, out_html=None):
     if WHOLE_CORE_SUPPORT in saved_columns:
         support_columns[WHOLE_CORE_LEVEL] = WHOLE_CORE_SUPPORT
     gene_counts = list(support_columns)
+    if boot:
+        # One column: how often each ecotype of the result was one ecotype in the runs of the bootstrap.
+        gene_counts = [BOOTSTRAP_COLUMN]
 
     # One overview row per collapsed clade: the highest node whose tips all share an ecotype.
     nodes, rows, index_of = [], [], {}
     crowns_of = {}
+    ecotype_by_members = {frozenset(eco["members"]): eco["number"] for eco in result["ecotypes"]}
     for clade in tree.find_clades(order="preorder"):
         index_of[clade] = len(nodes)
+        below = frozenset(t.name for t in clade.get_terminals())
+        value = split_support.get(below) if len(below) > 1 else None
         nodes.append({"p": -1, "x": round(depths[clade], 8), "t": tip_index.get(clade, -1),
-                      "c": branch_color[clade], "r": -1, "h": False})
+                      "c": branch_color[clade], "r": -1, "h": False,
+                      # genomes and unique sequences below, the result's ecotype these are (if they are one),
+                      # the runs of the bootstrap in which they were one ecotype, and the tree's support
+                      "g": genomes_of(below), "u": len(below), "e": ecotype_by_members.get(below),
+                      "b": boot[2].get(below, 0) if boot else None,
+                      "s": None if value is None else round(value, 3)})
     for clade in tree.find_clades(order="preorder"):
         node = nodes[index_of[clade]]
         for child in clade.clades:
@@ -156,6 +194,8 @@ def write_interactive_tree(ecosim_out_dir, out_html=None):
         row["sh"] = (support.get(str(eco)) or {}).get("sh_support", "")
         saved = recovery.get(str(eco))
         row["support"] = [float(saved[column]) for column in support_columns.values()] if saved else None
+        if boot:
+            row["support"] = [boot[2].get(frozenset(members), 0) / boot[1]]
 
     tip_info = []
     for tip in tips:
@@ -197,7 +237,9 @@ def write_interactive_tree(ecosim_out_dir, out_html=None):
             "nodes": nodes, "rows": rows, "tips": tip_info,
             # The Rarefaction view: per method and gene number, how many replicates gave each number of
             # ecotypes (step 9's rarefaction_counts.csv). Empty without that table.
-            "rarefaction": rarefaction, "n_ecotypes": n_ecotypes}
+            "rarefaction": rarefaction, "n_ecotypes": n_ecotypes,
+            # The ecotype bootstrap: its gene number and runs (None without step 9's table).
+            "bootstrap": {"genes": boot[0], "runs": boot[1]} if boot else None}
     page = (_TEMPLATE
             .replace("__TITLE__", html.escape(title))
             .replace("__SUBTITLE__", html.escape(subtitle))
@@ -240,6 +282,8 @@ svg text{font-size:11px;fill:#444}
 .paper{margin:6px 0 0 10px}
 .muted{color:#777}
 #panel a{color:#0b5cad}
+.node{cursor:pointer}
+.node:hover,.node:focus{stroke:#222;stroke-width:1.5;outline:none}
 </style></head><body>
 <div id="main">
 <header><h1>__TITLE__</h1><p id="subtitle">__SUBTITLE__</p>
@@ -251,6 +295,8 @@ svg text{font-size:11px;fill:#444}
 const DATA = __DATA__;
 const {nodes: NODES, rows: ROWS, tips: TIPS, gene_counts: GENES} = DATA;
 const RARE = DATA.rarefaction || [];
+const BOOT = DATA.bootstrap;  // the ecotype bootstrap: {genes, runs}, or null
+const BOOT_HIGH = "#c0504d", BOOT_LOW = "#5b9b5f";
 document.getElementById("to-rarefaction").hidden = !RARE.length;
 const box = document.getElementById("tree"), panel = document.getElementById("panel");
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
@@ -260,7 +306,7 @@ const MAX_X = Math.max(...NODES.map(n => n.x)) || 1;
 const CLONES = TIPS.map(t => t.genomes.length - 1), MAX_CLONES = Math.max(0, ...CLONES);
 const CELL = 38, HEAT_W = GENES.length ? GENES.length * CELL + 8 : 0;
 const NAMES_W = 230, MIN_NAME_ROW = 11, DETAIL_TOP = 52, DETAIL_BOTTOM = 46;
-let pinned = null, view = null, current = null, frame = null;
+let pinned = null, view = null, current = null, frame = null, nodeShown = null;
 
 // One hue, light to dark: 0% is still a visible cell, so "never recovered" differs from "no data".
 function heat(v) {
@@ -273,15 +319,55 @@ const genomesText = r => `${r.genomes} genome${r.genomes === 1 ? "" : "s"}` +
 const rowLabel = r => r.eco === null ? r.name : `E${r.eco}`;
 // What a support column is a share of: the subsets of its gene number or, for the last column ("all"), the
 // runs of the whole core genome other than the one that is the species' result. Those are no gene subsets.
-const sharedOf = g => g === "all" ? "the other runs of the whole core genome" : `${g}-gene subsets`;
+const sharedOf = g => g === "bootstrap" ? `the ${BOOT.runs} runs of ${BOOT.genes} genes` :
+  g === "all" ? "the other runs of the whole core genome" : `${g}-gene subsets`;
 const target = r => r.eco === null ? "#all" : `#E${r.eco}`;
 
 function heatHeader(x, y) {
   if (!GENES.length) return "";
+  if (BOOT) return `<text x="${x + HEAT_W / 2}" y="${y - 30}" text-anchor="end">Ecotype bootstrap</text>` +
+    `<text x="${x + HEAT_W / 2}" y="${y - 17}" text-anchor="end">(${BOOT.runs} runs of ${BOOT.genes} genes)</text>`;
   let h = `<text x="${x + HEAT_W / 2}" y="${y - 30}" text-anchor="middle">Recovered in rarefaction</text>` +
     `<text x="${x + HEAT_W / 2}" y="${y - 17}" text-anchor="middle">subsets (genes per subset)</text>`;
   GENES.forEach((g, c) => h += `<text class="axis" x="${x + 4 + (c + .5) * CELL}" y="${y - 3}" text-anchor="middle">${g}</text>`);
   return h;
+}
+
+// A node of the tree as a dot: red where it was one ecotype in half the bootstrap's runs or more, green in
+// fewer, none (but still clickable) in none. A click shows its values in the panel.
+const bootShare = n => BOOT && n.b != null ? n.b / BOOT.runs : 0;
+function nodeSays(i) {
+  const n = NODES[i], said = [];
+  if (BOOT && n.b != null) said.push(`ecotype bootstrap ${n.b} of ${BOOT.runs} (${pct(n.b / BOOT.runs)})`);
+  if (n.s != null) said.push(`tree support ${n.s}`);
+  return `${n.g} genome${n.g === 1 ? "" : "s"}` + (said.length ? ": " + said.join(", ") : "");
+}
+function dot(i, x, y) {
+  const share = bootShare(NODES[i]);
+  return `<circle class="node" data-n="${i}" tabindex="0" role="button" aria-label="Show the values of this node" ` +
+    `cx="${x}" cy="${y}" r="${share > 0 ? 4.5 : 3.5}" fill="${share >= .5 ? BOOT_HIGH : share > 0 ? BOOT_LOW : "#fff0"}"` +
+    `${share > 0 ? ' stroke="#fff" stroke-width=".8"' : ""}><title>${esc(nodeSays(i))}</title></circle>`;
+}
+function dotLegend(x, y) {
+  if (!BOOT) return "";
+  return `<text x="${x}" y="${y}">Ecotype bootstrap (${BOOT.runs} runs of ${BOOT.genes} genes):</text>` +
+    `<circle cx="${x + 268}" cy="${y - 4}" r="4.5" fill="${BOOT_HIGH}"/><text x="${x + 276}" y="${y}">50% or more</text>` +
+    `<circle cx="${x + 358}" cy="${y - 4}" r="4.5" fill="${BOOT_LOW}"/><text x="${x + 366}" y="${y}">less (click a node)</text>`;
+}
+function showNode(i) {
+  const n = NODES[i];
+  let h = `<h2>${n.e != null ? `Ecotype ${n.e}` : n.t >= 0 ? esc(TIPS[n.t].name) : "Node of the tree"}</h2>` +
+    `<p>${n.g} genome${n.g === 1 ? "" : "s"}${n.u !== n.g ? ` &middot; ${n.u} unique` : ""}` +
+    (n.e == null && n.u > 1 ? " &middot; not an ecotype of the species' result" : "") + `</p>`;
+  h += BOOT && n.b != null
+    ? `<p>Ecotype bootstrap: one ecotype in ${n.b} of the ${BOOT.runs} runs of ${BOOT.genes} genes (${pct(n.b / BOOT.runs)}).</p>`
+    : `<p class="muted">This folder has no ecotype bootstrap (step 9 writes it from the runs of 500 genes).</p>`;
+  h += n.s != null ? `<p>Support of this clade in the tree (SH-like, step 5): ${n.s}.</p>`
+    : `<p class="muted">The tree gives ${n.u === 1 ? "a single strain" : "this node"} no support value.</p>`;
+  if (BOOT) h += `<p class="muted">The runs share one tree and differ only in the alignment length and in Ecotype ` +
+    `Simulation's own random numbers: the bootstrap says how steadily it demarcates this group, the tree's support ` +
+    `how well the sequences support the clade.</p>`;
+  panel.innerHTML = h;
 }
 
 function scaleBar(sx, x, y) {
@@ -340,7 +426,10 @@ function overview() {
       out += `<path class="b" pointer-events="none" d="M${x},${ny[kids[i][0]]}V${ny[kids[i][kids[i].length - 1]]}" stroke="#444"/>`;
     }
   });
-  out += scaleBar(sx, treeL, y + 14);
+  NODES.forEach((n, i) => {
+    if (!n.h && (n.r >= 0 || kids[i].length)) out += dot(i, px(n.x), ny[i]);
+  });
+  out += dotLegend(treeL, 18) + scaleBar(sx, treeL, y + 14);
   return `<svg width="${W}" height="${y + bottom}" role="img" aria-label="${esc(DATA.title)}">${out}</svg>`;
 }
 
@@ -360,9 +449,10 @@ function detail(d) {
     ny[i] = n.t >= 0 ? n.t : (ny[kids[i][0]] + ny[kids[i][kids[i].length - 1]]) / 2;
   }
   const dim = t => d.focus && (t < d.focus[0] || t > d.focus[1]);
-  let branches = "", names = "", bands = "", tracks = "";
+  let branches = "", names = "", bands = "", tracks = "", dots = "";
   NODES.forEach((n, i) => {
     const x = px(n.x), y = py(ny[i]);
+    if ((kids[i].length || bootShare(n) > 0) && y >= top - row && y <= H - bottom + row) dots += dot(i, x, y);
     if (n.p >= 0) branches += `<path class="b" d="M${px(NODES[n.p].x)},${y}H${x}" stroke="${n.c}"/>`;
     if (kids[i].length) branches += `<path class="b" d="M${x},${py(ny[kids[i][0]])}V${py(ny[kids[i][kids[i].length - 1]])}" stroke="${n.c}"/>`;
     if (n.t < 0) return;
@@ -401,7 +491,7 @@ function detail(d) {
     });
     tracks += `</g>`;
   });
-  let chrome = heatHeader(heatX, top - 4);
+  let chrome = heatHeader(heatX, top - 4) + dotLegend(treeL, 18);
   if (MAX_CLONES) chrome += `<text x="${cloneX + cloneW / 2 - 3}" y="${top - 21}" text-anchor="middle">Clones collapsed</text>` +
     `<text x="${cloneX + cloneW / 2 - 3}" y="${top - 7}" text-anchor="middle">into each tip</text>` +
     `<text class="axis" x="${cloneX}" y="${H - bottom + 18}" text-anchor="middle">0</text>` +
@@ -414,7 +504,7 @@ function detail(d) {
   return `<svg width="${W}" height="${H}" role="img" aria-label="${esc(DATA.title)}">` +
     `<defs><clipPath id="pane"><rect x="0" y="${top}" width="${stripX - 2}" height="${H - top - bottom}"/></clipPath></defs>` +
     `<clipPath id="rows"><rect x="0" y="${top}" width="${W}" height="${H - top - bottom}"/></clipPath>` +
-    `<g clip-path="url(#pane)"><g pointer-events="none">${branches}</g>${bands}${names}</g>` +
+    `<g clip-path="url(#pane)"><g pointer-events="none">${branches}</g>${bands}${names}${dots}</g>` +
     `<g clip-path="url(#rows)">${tracks}</g>${chrome}` +
     scaleBar(sx, treeL, H - bottom + 14) + `</svg>`;
 }
@@ -553,6 +643,7 @@ function route() {
   const next = known ? n : hash === "all" ? "all" : hash === "rarefaction" && RARE.length ? "rarefaction" : "overview";
   const was = view;
   view = next;
+  nodeShown = null;
   for (const id of ["to-overview", "to-all", "to-rarefaction"]) document.getElementById(id).toggleAttribute("aria-current", false);
   if (next === "overview") document.getElementById("to-overview").setAttribute("aria-current", "page");
   if (next === "all") document.getElementById("to-all").setAttribute("aria-current", "page");
@@ -570,8 +661,11 @@ function route() {
 
 function showHelp() {
   if (pinned !== null) return show(pinned);
-  panel.innerHTML = `<p class="muted">Click an ecotype to zoom in and see every strain.</p>
-    <p class="muted">Hover or click a strain for its ecotype, clones, metadata and source papers. Click keeps the selection.</p>`;
+  panel.innerHTML = `<p class="muted">Click an ecotype to zoom in and see every strain.</p>` +
+    (BOOT ? `<p class="muted">The dots on the tree are the ecotype bootstrap: how often a group of strains was one ` +
+      `ecotype in the ${BOOT.runs} runs of ${BOOT.genes} genes. Click a node for that number and the tree's own ` +
+      `support of the clade.</p>` : "") + `
+<p class="muted">Hover or click a strain for its ecotype, clones, metadata and source papers. Click keeps the selection.</p>`;
 }
 function showRarefaction() {
   // The opening paragraph is put together for the run that is shown: the whole core genome is named only where
@@ -637,6 +731,12 @@ function show(i) {
 }
 
 function activate(el) {
+  if (el.dataset.n != null) {
+    pinned = null;
+    nodeShown = +el.dataset.n;
+    return showNode(nodeShown);
+  }
+  nodeShown = null;
   if (el.dataset.z) {
     if (location.hash === el.dataset.z) route();
     else location.hash = el.dataset.z;
@@ -647,13 +747,13 @@ function activate(el) {
   draw();
   if (pinned !== null) show(pinned);
 }
-box.addEventListener("click", e => { const el = e.target.closest("[data-z],[data-i]"); if (el) activate(el); });
+box.addEventListener("click", e => { const el = e.target.closest("[data-n],[data-z],[data-i]"); if (el) activate(el); });
 box.addEventListener("mouseover", e => {
   const el = e.target.closest("[data-i]");
-  if (el && pinned === null) show(+el.dataset.i);
+  if (el && pinned === null && nodeShown === null) show(+el.dataset.i);
 });
 document.addEventListener("keydown", e => {
-  const el = e.target.closest?.("[data-z],[data-i]");
+  const el = e.target.closest?.("[data-n],[data-z],[data-i]");
   if (el && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); activate(el); }
   if (e.key === "Escape" && location.hash) location.hash = "";
 });

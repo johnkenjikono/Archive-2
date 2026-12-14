@@ -19,7 +19,8 @@ from steps.ecosim_steps import EcoSimStepsError, replicate_project
 from steps.outputs import DEFAULT_KEEP
 from steps.parsing import FULL_CORE_XML, parse_ecosim_xml
 from steps.rarefaction import NAMES_FASTA
-from steps.rarefaction_counts import COUNT_COLUMNS, COUNTS_TABLE, MADE_FROM, STORE, read_store, write_store
+from steps.rarefaction_counts import (BOOTSTRAP_COLUMNS, BOOTSTRAP_TABLE, COUNT_COLUMNS, COUNTS_TABLE, MADE_FROM,
+                                      STORE, read_store, write_store)
 from steps.test_rarefaction_counts import FakeEcoSimSteps, fake_ecosim
 
 # The rarefaction on one tree (steps 7 to 10 of pipeline.run_tree_pipeline) in a folder as steps 4 to 6 leave
@@ -778,7 +779,7 @@ class Step8RerunTest(RarefactionFolder):
             code, _, _ = self.run_steps(8, 9, keep=keep)
         self.assertEqual(code, 1)
         for name in (FULL_CORE_XML, STORE, COUNTS_TABLE, "rarefaction_comparison.csv",
-                     "rarefaction_by_gene_count.csv", "ecotype_support.csv"):
+                     "rarefaction_by_gene_count.csv", "ecotype_support.csv", BOOTSTRAP_TABLE):
             self.assertFalse((self.out / name).exists(), name)
         self.assertEqual(list(self.out.glob("*.xml")), [])
 
@@ -1460,7 +1461,7 @@ class SeedTest(RarefactionFolder):
 
 class Step9Test(RarefactionFolder):
     TABLES = ("ecotype_summary.csv", COUNTS_TABLE, "ecotype_membership.csv", "rarefaction_comparison.csv",
-              "rarefaction_by_gene_count.csv", "ecotype_support.csv")
+              "rarefaction_by_gene_count.csv", "ecotype_support.csv", BOOTSTRAP_TABLE)
 
     def test_the_counts_table_has_a_row_for_every_replicate_in_the_order_they_were_run(self):
         _, out = self.run_to(stop=9)
@@ -1479,6 +1480,29 @@ class Step9Test(RarefactionFolder):
         self.assertIn(f"\n{FULL_CORE_XML}: 3 ecotypes\n", out)
         _, out = self.run_to(stop=9, answers={**STEADY, 10: [1]})
         self.assertIn(f"\n{FULL_CORE_XML}: 1 ecotype\n", out)
+
+    def test_the_ecotype_bootstrap_counts_each_group_in_the_runs_of_the_largest_drawn_gene_number(self):
+        # Here 7 genes, the largest drawn (500 where the default gene numbers are drawn). Its four runs gave
+        # 2, 3, 3 and 3 ecotypes: g1-g4 in all four, g5-g6 and g7-g8 in three, g5-g8 together in one.
+        _, out = self.run_to(stop=9)
+        bootstrap = self.out / BOOTSTRAP_TABLE
+        self.assertIn(f"Ecotype bootstrap (the 4 runs of 7 genes) saved to {bootstrap}\n", out)
+        with open(bootstrap, newline="") as handle:
+            lines = list(csv.reader(handle))
+        self.assertEqual(lines, [BOOTSTRAP_COLUMNS,  # the species' result's three ecotypes first
+                                 ["g1;g2;g3;g4", "4", "4", "4", "1.0000", "7", "True"],
+                                 ["g5;g6", "2", "3", "4", "0.7500", "7", "True"],
+                                 ["g7;g8", "2", "3", "4", "0.7500", "7", "True"],
+                                 ["g5;g6;g7;g8", "4", "1", "4", "0.2500", "7", "False"]])
+
+    def test_without_the_whole_core_genome_the_result_is_left_out_of_its_own_bootstrap(self):
+        # The species' result is then one of the runs of the largest gene number (sim_species_g7_t4).
+        self.run_to(stop=9, full_core=False)
+        with open(self.out / BOOTSTRAP_TABLE, newline="") as handle:
+            lines = list(csv.DictReader(handle))
+        self.assertEqual({line["runs"] for line in lines}, {"3"})
+        self.assertEqual([(line["members"], line["runs_as_ecotype"]) for line in lines],
+                         [("g1;g2;g3;g4", "3"), ("g5;g6", "2"), ("g7;g8", "2"), ("g5;g6;g7;g8", "1")])
 
     def test_step_9_leaves_its_tables_beside_the_one_result_and_the_store(self):
         self.run_to(stop=9)
@@ -1580,7 +1604,7 @@ class Step9Test(RarefactionFolder):
         self.assertIn("No full core genome result; skipped the rarefaction vs. full-core comparison.\n", out)
         self.assertEqual(self.names_in(self.out),
                          sorted(["sim_species_g7_t4_results.xml", STORE, MANIFEST, COUNTS_TABLE,
-                                 "ecotype_summary.csv", "ecotype_membership.csv"]))
+                                 "ecotype_summary.csv", "ecotype_membership.csv", BOOTSTRAP_TABLE]))
         self.assertEqual([(row["file"], row["gene_count"], row["trial"], row["taxon"], row["ecotype"])
                           for row in self.table("ecotype_membership.csv")],
                          [("sim_species_g7_t4_results.xml", "7", "4", name, str(number))
