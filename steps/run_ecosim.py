@@ -1,6 +1,8 @@
+import filecmp
 import os
 import shutil
 import subprocess
+import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
@@ -31,6 +33,27 @@ def _helper_failures(stdout):
     def said(text):
         return next((line for line in HELPER_FAILED if line in text), None)
     return said(during), said(before)
+
+
+def jar_beside_the_right_helpers(ecosim_jar, ecosim_dir, scratch):
+    """The jar to start EcoSim from so that it runs this platform's helper programs.
+
+    EcoSim looks for bin/ beside its jar first and only then in the folder it is started in. The bundled jar
+    sits in tools/, beside the Apple-silicon helpers of tools/bin, while the helpers for Linux and for Intel
+    Macs are in tools/linux/bin and tools/intel/bin: started there, EcoSim would still take the ones beside
+    its jar, which cannot run. So when the jar's own bin/ is not ecosim_dir's, EcoSim is started from a copy
+    of the jar in scratch, which has no bin/ beside it. A copy left there by an earlier run is used again
+    only if it is this jar byte for byte: another jar under the same name may be older than the copy."""
+    jar, wanted = Path(ecosim_jar).resolve(), Path(ecosim_dir).expanduser().resolve() / "bin"
+    beside = jar.parent / "bin"
+    if not beside.is_dir() or (wanted.is_dir() and beside.samefile(wanted)):
+        return str(jar)
+    scratch = Path(scratch)
+    scratch.mkdir(parents=True, exist_ok=True)
+    copy = scratch / jar.name
+    if not copy.exists() or not filecmp.cmp(jar, copy, shallow=False):
+        shutil.copy2(jar, copy)
+    return str(copy)
 
 
 def _resolve_ecosim_jar(ecosim_jar=None):
@@ -182,15 +205,19 @@ def run_ecosim_batch(
     if tree_dir is None and full_tree_path is None:
         raise ValueError("Either tree_dir or full_tree_path must be provided.")
 
+    print(f"📁 Found {len(fasta_files)} FASTA file(s) in {Path(fasta_dir)}")
+    print(f"☕ Using EcoSim jar: {ecosim_jar}")
+    jar_copies = None
     if ecosim_dir is not None:
         ecosim_dir = str(Path(ecosim_dir).expanduser().resolve())
+        # EcoSim takes the helper programs beside its jar before those of the folder it is started in.
+        jar_copies = tempfile.TemporaryDirectory(prefix="ecosim_jar_")
+        ecosim_jar = jar_beside_the_right_helpers(ecosim_jar, ecosim_dir, jar_copies.name)
 
     succeeded = 0
     failed = 0
     skipped = 0
 
-    print(f"📁 Found {len(fasta_files)} FASTA file(s) in {Path(fasta_dir)}")
-    print(f"☕ Using EcoSim jar: {ecosim_jar}")
     if ecosim_dir:
         print(f"📂 Working directory: {ecosim_dir}")
 
@@ -266,6 +293,7 @@ def run_ecosim_batch(
                 print(f"❌ EcoSim error for {fasta_path.name}: {reason}. {(result.stderr or '').strip()[-500:]}")
         except subprocess.CalledProcessError as e:
             failed += 1
+            xml_output.unlink(missing_ok=True)  # as above: a run that was cut off may have left part of one
             stderr = (e.stderr or "").strip()
             stdout = (e.stdout or "").strip()
             if stdout:
@@ -275,6 +303,8 @@ def run_ecosim_batch(
             else:
                 print(f"❌ EcoSim error for {fasta_path.name}: {e}")
 
+    if jar_copies:
+        jar_copies.cleanup()
     print("\n" + "=" * 50)
     print("EcoSim analysis complete!")
     print(f"  ✅ Succeeded: {succeeded} ({skipped} reused from an earlier run)")

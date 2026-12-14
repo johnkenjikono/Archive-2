@@ -10,14 +10,18 @@ KEEP_ITEMS = {
     "core_alignment": (False, "core gene alignment + gene coordinates (pangenome/)"),
     "panaroo":        (False, "the whole Panaroo output folder (output_roary/)"),
     "rerooted_tree":  (True,  "rooted full core-genome tree (rerooted_trees/<Species>.nwk)"),
-    "rarefaction":    (False, "rarefaction sub-alignments and their trees"),
-    "ecosim_xml":     (True,  "raw EcoSim XML per replicate (needed to rerun steps 9-10)"),
+    "rarefaction":    (False, "rarefaction inputs (the genome list; with --per-replicate-trees the "
+                              "sub-alignments and their trees)"),
+    "ecosim_xml":     (True,  "raw EcoSim results: the species' result XML and every rarefaction replicate's "
+                              "ecotypes (needed to rerun steps 9-10)"),
     "ecotypes":       (True,  "ecotype membership, full-core comparison and ecotype support tables"),
-    "tree_plots":     (True,  "trees colored by ecotype (PNG + iTOL colors + interactive HTML), plus summary "
-                              "and tracks figures with rarefaction support"),
+    "tree_plots":     (True,  "trees colored by ecotype (PNG + iTOL colors + interactive HTML), the rarefaction "
+                              "figure, plus summary and tracks figures with rarefaction support"),
     "pie_charts":     (True,  "pie charts of genomes per ecotype"),
 }
 DEFAULT_KEEP = {name for name, (default, _) in KEEP_ITEMS.items() if default}
+# Tables of the EcoSim output folder that no --discard removes.
+ALWAYS_KEPT = ("ecotype_summary.csv", "rarefaction_counts.csv", "clone_groups.csv", "rarefaction_genes.csv")
 
 def _parse_keep_list(raw_values):
     names = set()

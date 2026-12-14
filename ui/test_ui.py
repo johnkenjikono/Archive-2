@@ -30,6 +30,7 @@ from ui import (
     validate_form,
     format_elapsed,
     is_progress_tick,
+    progress_count,
     load_levels,
     load_settings,
     parse_number,
@@ -40,6 +41,84 @@ from ui import (
     step_from_line,
     step_label,
 )
+
+
+class AdvancedWindowTests(unittest.TestCase):
+    """The Advanced settings window as the window itself builds it, never shown. It has a fixed size, so it
+    must fit a laptop screen as it comes: no wider than 1,200 points (a 13-inch screen shows 1,280 across) and
+    no taller than 790 (a screen 900 points high, less the menu bar, the window's title bar and a Dock)."""
+
+    def built(self, then):
+        """The window as ui.main() builds it, never shown; then(app) is called in place of its main loop."""
+        try:
+            import tkinter as tk
+        except ImportError as missing:  # a Python without Tk, as on many servers
+            self.skipTest(f"tkinter is not installed: {missing}")
+        import ui
+
+        try:
+            tk.Tk().destroy()
+        except tk.TclError as no_display:
+            self.skipTest(f"no window can be made here: {no_display}")
+
+        def quiet(self, *args, **kwargs):
+            started(self, *args, **kwargs)
+            self.withdraw()
+
+        def run(self):
+            try:
+                then(self)
+            finally:
+                self.destroy()
+
+        started = tk.Tk.__init__
+        with mock.patch.object(tk.Tk, "__init__", quiet), mock.patch.object(tk.Tk, "mainloop", run), \
+                mock.patch.object(ui, "save_settings"), mock.patch.object(ui, "load_settings", return_value={}):
+            ui.main()
+        return ui
+
+    def test_the_bar_follows_the_rarefactions_count_of_replicates_done(self):
+        seen = []
+
+        def follow(app):
+            for line in ("--- 8. Running EcoSim ---",
+                         "700 EcoSim replicates on the full core-genome tree (each fitted anew and demarcated; "
+                         "no confidence intervals), 4 at a time:",
+                         "  35 of 700 replicates done", "  1 gene: 100 replicates, ecotypes 31 x60; mode 31",
+                         "  70 of 700 replicates done"):
+                app._track_progress(line)
+                seen.append((app._step, app._done, app._total))
+        self.built(follow)
+        self.assertEqual(seen[2:], [(8, 35, 700), (8, 35, 700), (8, 70, 700)])
+
+    def test_the_window_fits_a_laptop_screen(self):
+        measured = {}
+
+        def measure(self):
+            self.update_idletasks()
+            window = self.advanced_window
+            boxes = {frame.cget("text"): [box.cget("text") for box in frame.winfo_children()
+                                          if box.winfo_class() == "TCheckbutton"]
+                     for frame in self.advanced_frame.winfo_children() if frame.winfo_class() == "TLabelframe"}
+            measured.update(width=window.winfo_reqwidth(), height=window.winfo_reqheight(),
+                            resizable=window.resizable(), boxes=boxes,
+                            **{"all boxes": [box.cget("text") for frame in self.advanced_frame.winfo_children()
+                                             for box in frame.winfo_children() if box.winfo_class() == "TCheckbutton"]})
+
+        ui = self.built(measure)
+        # The boxes say what the options do now: the species' demarcation comes from the whole core genome's
+        # runs unless it is left out, and MED reads the sorted alignment, whatever step the run starts at.
+        self.assertIn(ui.FULL_CORE_LABEL, measured["all boxes"])
+        self.assertIn("species' demarcation", ui.FULL_CORE_LABEL)
+        self.assertNotIn("needs step 4 in the run", ui.DELIMITATION["med"])
+        # Every output, every other method and every extra analysis has its check box.
+        self.assertEqual(len(measured["boxes"]["Outputs to keep"]), len(ui.KEEP_ITEMS))
+        self.assertEqual(measured["boxes"]["Other delimitation methods"], list(ui.DELIMITATION.values()))
+        self.assertEqual(len(measured["boxes"]["Extra analyses (after step 10)"]), 4)
+        # The window cannot be made larger or smaller by hand.
+        self.assertFalse(any(measured["resizable"]))
+        self.assertLessEqual(measured["width"], 1200)
+        self.assertLessEqual(measured["height"], 790)
 
 
 class InteractiveTreeLookupTests(unittest.TestCase):
@@ -103,6 +182,14 @@ class ProgressTests(unittest.TestCase):
         self.assertTrue(is_progress_tick("✅ EcoSim output saved: x.xml"))
         self.assertTrue(is_progress_tick("❌ EcoSim error for a.fasta: boom"))
         self.assertFalse(is_progress_tick("Running Bakta on GCF_1.fna..."))
+
+    def test_the_rarefaction_states_how_many_replicates_are_done(self):
+        # As steps/rarefaction_counts.py prints it (PROGRESS), about twenty times in a step 8.
+        from steps.rarefaction_counts import PROGRESS
+        self.assertEqual(progress_count("  " + PROGRESS.format(done=35, total=700)), (35, 700))
+        self.assertEqual(progress_count("  700 of 700 replicates done"), (700, 700))
+        self.assertIsNone(progress_count("  1 gene: 100 replicates, ecotypes 31 x60, 35 x40; mode 31"))
+        self.assertIsNone(progress_count("700 EcoSim replicates on the full core-genome tree"))
 
 
 class LoadLevelsTests(unittest.TestCase):
@@ -404,13 +491,19 @@ class BuildCommandTests(unittest.TestCase):
     def test_rarefaction_options(self):
         argv = build_command(
             FormValues(mode="species", species="X", start_step=3,
-                       full_core=False, each_gene=True, replicates=100),
+                       full_core=False, each_gene=True, replicates=500),
             python_exe="python",
             pipeline_py=Path("pipeline.py"),
         )
         self.assertIn("--no-full-core", argv)
         self.assertIn("--each-gene", argv)
-        self.assertEqual(argv[argv.index("--replicates") + 1], "100")
+        self.assertEqual(argv[argv.index("--replicates") + 1], "500")
+
+    def test_the_windows_default_replicates_are_the_pipelines(self):
+        # The window passes --replicates only when its number differs from its own default, so a default
+        # of its own would show one number and run another.
+        from steps.rarefaction import DEFAULT_REPLICATES
+        self.assertEqual(FormValues(mode="species").replicates, DEFAULT_REPLICATES)
 
     def test_single_precision_trees_only_when_the_box_is_unchecked(self):
         argv = build_command(FormValues(mode="species", species="X", double_precision=False),

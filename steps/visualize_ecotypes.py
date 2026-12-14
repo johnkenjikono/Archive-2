@@ -21,19 +21,35 @@ from matplotlib import colors as mcolors
 from matplotlib.collections import LineCollection
 from matplotlib.colors import LinearSegmentedColormap
 from matplotlib.patches import Patch, Polygon, Rectangle
+from matplotlib.ticker import MaxNLocator
 from Bio import Phylo
 
 try:
-    from steps.parsing import parse_ecosim_xml, load_clone_map, FULL_CORE_XML
+    from steps.parsing import (parse_ecosim_xml, load_clone_map, FULL_CORE_XML, WHOLE_CORE_LEVEL,
+                               WHOLE_CORE_SUPPORT)
     from steps.download_outgroup import OUTGROUP_INFO, outgroup_label as read_outgroup_label
 except ImportError:  # run as a script: python steps/visualize_ecotypes.py
-    from parsing import parse_ecosim_xml, load_clone_map, FULL_CORE_XML
+    from parsing import parse_ecosim_xml, load_clone_map, FULL_CORE_XML, WHOLE_CORE_LEVEL, WHOLE_CORE_SUPPORT
     from download_outgroup import OUTGROUP_INFO, outgroup_label as read_outgroup_label
 
 OUTGROUP_COLOR = "#000000"
 SINGLETON_COLOR = "#8c8c8c"
 UNASSIGNED_COLOR = "#d0d0d0"
 _GENE_COUNT_RE = re.compile(r"_g(\d+)_t(\d+)")
+# Step 9's table of the number of ecotypes each rarefaction replicate gave, and the figures drawn from it.
+COUNTS_CSV = "rarefaction_counts.csv"
+# What step 9 makes that table from on the one tree: the replicates step 8 stored (STORE in
+# steps/rarefaction_counts.py). Named where a table that cannot be read is reported.
+REPLICATES_STORE = "rarefaction_replicates.jsonl.gz"
+COUNTS_FIGURE = "rarefaction_ecotype_counts"
+# The widest that figure is made, in inches. It has a bar's width for every number of ecotypes that occurred,
+# and a method whose replicates nearly all give another number would get a figure no screen or page holds.
+COUNTS_FIGURE_MAX_WIDTH = 20.0
+# In that figure, the least a bar is drawn tall and the least white that is left between two neighbouring
+# bars, in points (1/72 inch): about 2 and 1.5 pixels of the file step 10 saves at 150 dots per inch.
+LEAST_BAR_HEIGHT = 1.0
+LEAST_BAR_GAP = 0.75
+METHOD_NAMES = {"ecosim": "Ecotype Simulation", "med": "Minimum Entropy Decomposition", "fastbaps": "fastbaps"}
 
 
 def _ecotype_palette(n):
@@ -56,6 +72,11 @@ def _ecotype_colors(result):
     """{ecotype number: color} for multi-member ecotypes; single-member ones use SINGLETON_COLOR."""
     multi = [eco for eco in result["ecotypes"] if len(eco["members"]) > 1]
     return dict(zip((eco["number"] for eco in multi), _ecotype_palette(len(multi))))
+
+
+def _ecotypes_text(n):
+    """The number of ecotypes of a result as a figure's title names it: "1 ecotype", "2 ecotypes"."""
+    return f"{n} ecotype" + ("" if n == 1 else "s")
 
 
 def plot_ecotype_pie(xml_path, out_png, clone_map_path=None):
@@ -83,7 +104,7 @@ def plot_ecotype_pie(xml_path, out_png, clone_map_path=None):
     colors = [palette[num] for _, num in slices]
     if singles:
         sizes.append(sum(genomes(eco) for eco in singles))
-        labels.append(f"{len(singles)} single-member ecotypes ({sizes[-1]})")
+        labels.append(f"{len(singles)} single-member ecotype{'' if len(singles) == 1 else 's'} ({sizes[-1]})")
         colors.append(SINGLETON_COLOR)
     total = sum(sizes)
 
@@ -91,7 +112,7 @@ def plot_ecotype_pie(xml_path, out_png, clone_map_path=None):
     ax.pie(sizes, colors=colors, startangle=90, counterclock=False,
            wedgeprops={"edgecolor": "white", "linewidth": 0.8},
            autopct=lambda pct: f"{pct:.0f}%" if pct >= 3 else "", pctdistance=0.8)
-    ax.set_title(f"{result['file']}: {len(result['ecotypes'])} ecotypes, {total} genomes")
+    ax.set_title(f"{result['file']}: {_ecotypes_text(len(result['ecotypes']))}, {total} genomes")
     ax.legend(labels, loc="center left", bbox_to_anchor=(1.0, 0.5), frameon=False, fontsize=8,
               title="Ecotype (genomes)")
     os.makedirs(os.path.dirname(os.path.abspath(out_png)), exist_ok=True)
@@ -179,7 +200,7 @@ def plot_ecotype_tree(xml_path, out_png, tree_path=None, clone_map_path=None, it
     fig, ax = plt.subplots(figsize=(11, max(4, 0.22 * len(leaves))))
     Phylo.draw(tree, axes=ax, do_show=False, show_confidence=False,
                label_func=label_for, label_colors=label_colors)
-    ax.set_title(f"{result['file']}: {len(result['ecotypes'])} ecotypes "
+    ax.set_title(f"{result['file']}: {_ecotypes_text(len(result['ecotypes']))} "
                  f"(npop={result['npop']}), {len(leaves)} leaves")
     ax.set_ylabel("")
     ax.set_yticks([])
@@ -209,6 +230,8 @@ def plot_ecotype_tree(xml_path, out_png, tree_path=None, clone_map_path=None, it
 # --- Rarefaction support figures (full core genome result only) -------------------------------
 # A support cell is the share of random gene samples whose EcoSim run produced an ecotype with
 # exactly this ecotype's members; parsing.compare_to_full_core writes them to ecotype_support.csv.
+# Its last column, where the whole core genome was run more than once, is the same share of those
+# runs other than the species' result itself: no gene samples, and labelled "all".
 SUPPORT_CSV = "ecotype_support.csv"
 MIXED_COLOR = "#52514e"  # branches spanning several ecotypes
 SUPPORT_CMAP = LinearSegmentedColormap.from_list(
@@ -222,6 +245,8 @@ def load_rarefaction_support(ecosim_dir):
     What the support figures need from an EcoSim output folder, or None without ecotype_support.csv:
     {"support": {ecotype: {gene_count: fraction}}, "gene_counts": [...], "replicates": {gene_count: n},
     "pool": genes the samples were drawn from, or None for runs made before rarefaction recorded it}.
+    gene_counts are the table's support columns in the order they are drawn in: the gene numbers and, last,
+    "all" (WHOLE_CORE_LEVEL) where the table has the column of the whole core genome's other runs.
     """
     path = os.path.join(ecosim_dir, SUPPORT_CSV)
     if not os.path.exists(path):
@@ -230,13 +255,20 @@ def load_rarefaction_support(ecosim_dir):
         rows = list(csv.DictReader(f))
     if not rows:
         return None
-    gene_counts = sorted(int(k[len("support_g"):]) for k in rows[0] if k.startswith("support_g"))
-    support = {int(r["ecotype"]): {g: float(r[f"support_g{g}"] or 0) for g in gene_counts} for r in rows}
+    columns = {g: f"support_g{g}" for g in sorted(int(k[len("support_g"):]) for k in rows[0]
+                                                  if k.startswith("support_g"))}
+    if WHOLE_CORE_SUPPORT in rows[0]:
+        columns[WHOLE_CORE_LEVEL] = WHOLE_CORE_SUPPORT
+    gene_counts = list(columns)
+    support = {int(r["ecotype"]): {g: float(r[column] or 0) for g, column in columns.items()} for r in rows}
     replicates = {}
     by_count = os.path.join(ecosim_dir, "rarefaction_by_gene_count.csv")
     if os.path.exists(by_count):
         with open(by_count, newline="") as f:
-            replicates = {int(r["gene_count"]): int(r["replicates"]) for r in csv.DictReader(f)}
+            for r in csv.DictReader(f):
+                # The first row of a gene number: the table's last row is the whole core genome under the
+                # number of its genes, which can be a number that was drawn as well.
+                replicates.setdefault(int(r["gene_count"]), int(r["replicates"]))
     pool = None
     manifest = os.path.join(ecosim_dir, "rarefaction_genes.csv")
     if os.path.exists(manifest):
@@ -246,18 +278,38 @@ def load_rarefaction_support(ecosim_dir):
     return {"support": support, "gene_counts": gene_counts, "replicates": replicates, "pool": pool}
 
 
+def _sampled_gene_counts(rarefaction):
+    """The support columns that are gene samples: every one but the whole core genome's ("all"), whose runs
+    all take every gene. The sample count of the header and the ticks is judged by these alone."""
+    return [g for g in rarefaction["gene_counts"] if g != WHOLE_CORE_LEVEL]
+
+
 def _support_header(rarefaction):
-    """The support columns' header, with the run's own sample count and gene pool where known."""
-    reps = {rarefaction["replicates"].get(g) for g in rarefaction["gene_counts"]}
+    """The support columns' header, with the run's own sample count and gene pool where known, and what the
+    column "all" is where there is one."""
+    reps = {rarefaction["replicates"].get(g) for g in _sampled_gene_counts(rarefaction)}
     # Equal counts: "5 random". Unequal (e.g. --each-gene) or unknown: per-column n in the ticks.
     n = f"{reps.pop()} random " if len(reps) == 1 and None not in reps else ""
-    drawn = f", drawn from {rarefaction['pool']:,} core genes" if rarefaction["pool"] else ""
-    return f"% of {n}gene samples that\nrecovered this exact ecotype\n(columns: genes per sample{drawn})"
+    # On a line of its own: in one line with "(columns: genes per sample" the header is wider than the room
+    # the tracks figure has over its support columns, and ran past the right edge of the page.
+    drawn = f",\ndrawn from {rarefaction['pool']:,} core genes" if rarefaction["pool"] else ""
+    # The whole core genome's runs are no gene samples: the same input run again, the species' result aside.
+    whole = (f";\n{WHOLE_CORE_LEVEL} = the other runs of the whole core genome"
+             if WHOLE_CORE_LEVEL in rarefaction["gene_counts"] else "")
+    return f"% of {n}gene samples that\nrecovered this exact ecotype\n(columns: genes per sample{drawn}{whole})"
+
+
+def _header_room(header):
+    """The inches the top margin of a support figure grows by for this header. The margins were made for a
+    header of up to four lines. Each line more (9 point type, line spacing 1.3) would lift the header's first
+    line to the height of the line under the figure's title, and that line reaches as far as the header when
+    the outgroup's name is long."""
+    return max(0, header.count("\n") - 3) * 9 * 1.3 / 72
 
 
 def _support_ticks(rarefaction):
     reps = rarefaction["replicates"]
-    uniform = len({reps.get(g) for g in rarefaction["gene_counts"]}) == 1
+    uniform = len({reps.get(g) for g in _sampled_gene_counts(rarefaction)}) == 1
     return [str(g) if uniform or g not in reps else f"{g}\nn={reps[g]}" for g in rarefaction["gene_counts"]]
 
 
@@ -341,7 +393,7 @@ def _support_figure_data(xml_path, clone_map_path):
 
 def _support_titles(fig, data, outgroup_label, what):
     height = fig.get_figheight()
-    title = (f"{len(data['result']['ecotypes'])} ecotypes, {sum(data['genomes'].values())} genomes "
+    title = (f"{_ecotypes_text(len(data['result']['ecotypes']))}, {sum(data['genomes'].values())} genomes "
              f"(full core genome)")
     fig.text(0.015, 1 - 0.12 / height, title, ha="left", va="top", fontsize=13, weight="bold")
     root = outgroup_label or data["result"]["outgroup"] or "outgroup"  # unlabelled: the root leaf's own name
@@ -386,7 +438,8 @@ def plot_ecotype_summary(xml_path, out_png, rarefaction, clone_map_path=None, ou
     ytot = y
     xmax = max(xs[id(t)] for t in root.get_terminals()) or 1.0
 
-    top_in, bottom_in = 1.75, 0.55
+    header = _support_header(rarefaction)
+    top_in, bottom_in = 1.75 + _header_room(header), 0.55
     fig_h = top_in + bottom_in + 0.43 * len(units)
     fig = plt.figure(figsize=(14, fig_h))
     rect_y, rect_h = bottom_in / fig_h, (fig_h - top_in - bottom_in) / fig_h
@@ -445,14 +498,15 @@ def plot_ecotype_summary(xml_path, out_png, rarefaction, clone_map_path=None, ou
         for j, g in enumerate(gene_counts):
             v = rarefaction["support"][eco][g]
             grid.add_patch(Rectangle((j + 0.06, yc - 0.42), 0.88, 0.84, facecolor=SUPPORT_CMAP(v), edgecolor="white"))
-            grid.text(j + 0.5, yc, f"{v:.0%}", ha="center", va="center", fontsize=8,
+            # Halves rounded up, as the page writes the same share (Python's "{:.0%}" rounds them to even).
+            grid.text(j + 0.5, yc, f"{int(v * 100 + 0.5)}%", ha="center", va="center", fontsize=8,
                       color="white" if v >= 0.55 else "black")
     grid.set_xlim(0, len(gene_counts))
     grid.set_xticks([j + 0.5 for j in range(len(gene_counts))])
     grid.set_xticklabels(_support_ticks(rarefaction))
     grid.xaxis.set_ticks_position("top")
     grid.tick_params(length=0, labelsize=9, colors=MIXED_COLOR)
-    grid.set_xlabel(_support_header(rarefaction), fontsize=9, color=MIXED_COLOR, labelpad=8, linespacing=1.3)
+    grid.set_xlabel(header, fontsize=9, color=MIXED_COLOR, labelpad=8, linespacing=1.3)
     grid.xaxis.set_label_position("top")
     grid.set_yticks([])
     for spine in grid.spines.values():
@@ -480,7 +534,8 @@ def plot_ecotype_tracks(xml_path, out_png, rarefaction, clone_map_path=None, out
     xmax = max(xs[id(t)] for t in tips) or 1.0
     extra = {t.name: len(data["clone_map"].get(t.name, [t.name])) - 1 for t in tips}
 
-    top_in, bottom_in = 1.8, 0.55
+    header = _support_header(rarefaction)
+    top_in, bottom_in = 1.8 + _header_room(header), 0.55
     blocks = _runs([ecotype_of.get(t.name) for t in tips])
     # Tall enough for the tips, and for the block labels: one 0.135 inch line each within rows 0 to n_tips + 1.
     fig_h = max(6.0, top_in + bottom_in + 0.035 * n_tips,
@@ -544,7 +599,7 @@ def plot_ecotype_tracks(xml_path, out_png, rarefaction, clone_map_path=None, out
     ax_grid.set_xticklabels(_support_ticks(rarefaction), fontsize=9, color=MIXED_COLOR)
     ax_grid.tick_params(length=0)
     ax_grid.xaxis.set_ticks_position("top")
-    ax_grid.set_title(_support_header(rarefaction), fontsize=9, color=MIXED_COLOR, pad=16, linespacing=1.3)
+    ax_grid.set_title(header, fontsize=9, color=MIXED_COLOR, pad=16, linespacing=1.3)
     scale = plt.cm.ScalarMappable(cmap=SUPPORT_CMAP, norm=plt.Normalize(0, 1))
     # The color bar gets its own axes in the bottom margin: taking the room from ax_grid would shorten
     # that track alone and draw its rows above the tips they belong to.
@@ -555,6 +610,205 @@ def plot_ecotype_tracks(xml_path, out_png, rarefaction, clone_map_path=None, out
     bar_axis.outline.set_visible(False)
 
     _support_titles(fig, data, outgroup_label, "Tree with data tracks; genome names are in ecotype_membership.csv.")
+    os.makedirs(os.path.dirname(os.path.abspath(out_png)), exist_ok=True)
+    fig.savefig(out_png, dpi=150)
+    plt.close(fig)
+    return True
+
+
+def load_rarefaction_counts(ecosim_dir):
+    """
+    The rarefaction's ecotype numbers, from rarefaction_counts.csv, for the figure and the interactive page:
+    [{"method", "name", "fit", "levels": [{"level", "genes", "label", "replicates", "without_result",
+    "counts": {number of ecotypes: replicates}, "mode"}, ...]}, ...], Ecotype Simulation first, each method's
+    levels from the fewest genes to the whole core genome. fit is how its replicates were run ("each", "once",
+    "own_tree"; "" for a method that has no fit); chosen says whether one of them was chosen as the species'
+    demarcation. [] without the table; ValueError for a file that is not the table step 9 writes, or that
+    ends in the middle of a line.
+    """
+    path = os.path.join(ecosim_dir, COUNTS_CSV)
+    if not os.path.exists(path):
+        return []
+    try:
+        # utf-8-sig: a table saved again from a spreadsheet program can start with a byte-order mark.
+        with open(path, newline="", encoding="utf-8-sig") as f:
+            text = f.read()
+        rows = list(csv.DictReader(StringIO(text, newline="")))
+        # A copy that was stopped ends in the middle of a line: the last line has no line break and not
+        # every column, and the number it ends with may be the beginning of another, or missing. (A whole
+        # line that is short is read: a spreadsheet program can leave out the empty cells at the end of a
+        # line when it saves the table again.) Or the line has every column and ends inside the last one,
+        # the mark of the chosen replicate: "Tr" and "Fal" are marks that nothing writes.
+        if rows and not text.endswith(("\n", "\r")) and (None in rows[-1].values()
+                                                         or _chosen_mark(rows[-1]) not in ("", "true", "false")):
+            raise ValueError("its last line is cut off")
+        # A line of empty cells is no replicate: a spreadsheet program writes one for a row that was cleared.
+        # (Cells beyond the header's come under the key None, as a list.)
+        rows = [r for r in rows if any(str(cell).strip() for value in r.values()
+                                       for cell in (value if isinstance(value, list) else [value]) if cell)]
+        return _counts_by_method(rows)
+    except (KeyError, TypeError, ValueError, AttributeError, csv.Error) as problem:
+        # Step 9 can only make the table again from what step 8 left: no more is promised.
+        raise ValueError(f"{COUNTS_CSV} is not the table step 9 writes ({type(problem).__name__}: {problem}); "
+                         f"a start at step 9 writes it again from the replicates step 8 stored "
+                         f"({REPLICATES_STORE}) or from the replicates' result files, and where those are gone "
+                         f"step 8 has to be run again") from problem
+
+
+def _chosen_mark(row):
+    """A row's mark of the chosen replicate as it is read: in small letters and without the blanks around
+    it ("" for a row that has none). A spreadsheet program that saves the table again writes TRUE and FALSE."""
+    return (row.get("chosen") or "").strip().lower()
+
+
+def _counts_by_method(rows):
+    """What load_rarefaction_counts returns, from the rows of the table."""
+    methods = []
+    for method in sorted({r["method"] for r in rows}, key=lambda name: (name != "ecosim", name)):
+        of_method = [r for r in rows if r["method"] == method]
+        levels = []
+        for level in sorted({r["level"] for r in of_method}, key=lambda lv: (lv == "all", int(lv) if lv.isdigit() else 0)):
+            at_level = [r for r in of_method if r["level"] == level]
+            # No number (or no cell for one, in a whole line saved without its empty cells): no result.
+            counted = [int(r["ecotype_count"]) for r in at_level if r["ecotype_count"]]
+            genes = int(at_level[0]["gene_count"]) if at_level[0]["gene_count"] else None
+            if level == "all":
+                label = f"Whole core genome ({genes:,} genes)" if genes else "Whole core genome"
+            else:
+                label = f"{genes:,} gene{'' if genes == 1 else 's'}"
+            tally = {}
+            for count in counted:
+                tally[count] = tally.get(count, 0) + 1
+            most = max(tally.values(), default=0)
+            levels.append({"level": level, "genes": genes, "label": label, "replicates": len(counted),
+                           "without_result": len(at_level) - len(counted), "counts": dict(sorted(tally.items())),
+                           "mode": min((c for c, n in tally.items() if n == most), default=None)})
+        methods.append({"method": method, "name": METHOD_NAMES.get(method, method),
+                        "fit": next((r["fit"] for r in of_method if r.get("fit")), ""),
+                        "chosen": any(_chosen_mark(r) == "true" for r in of_method),
+                        "levels": levels})
+    return methods
+
+
+def _counted(method):
+    """What a method's rarefaction counts: ecotypes for Ecotype Simulation, clusters for another method."""
+    return "ecotypes" if method["method"] == "ecosim" else "clusters"
+
+
+def _bars_to_name(count, every, first=()):
+    """
+    The places on the x axis (0 to count - 1) that get their number written under them when only every
+    `every`-th one has room for it: those in `first`, in that order, and then every `every`-th, each left
+    out if it is nearer than `every` places to one already taken. With every=1 that is all of them.
+    """
+    named = []
+    for place in [*first, *range(0, count, every)]:
+        if all(abs(place - taken) >= every for taken in named):
+            named.append(place)
+    return sorted(named)
+
+
+def _strip_label(level):
+    """What the strip over a panel says: the level's gene number. A level with a single run that gave a
+    result (the whole core genome of a method without a random element, or of a run with a tree per
+    replicate) is one bar of one run on a height scale that other panels may fill with a hundred, so its
+    strip names the number as well."""
+    if level["replicates"] == 1:
+        return f"{level['label']}: {level['mode']} (one run)"
+    return level["label"]
+
+
+def _a_point(ax):
+    """What one point (1/72 inch) on the page is on the two axes of a panel, as the figure is laid out now:
+    (places along the x axis, runs up the height axis)."""
+    left, right = ax.get_xlim()
+    floor, ceiling = ax.get_ylim()
+    points = 72 / ax.figure.dpi  # the panel's box is in the pixels of the figure's own resolution
+    return (right - left) / (ax.bbox.width * points), (ceiling - floor) / (ax.bbox.height * points)
+
+
+def _bar_width(across):
+    """How wide a bar of the rarefaction figure is, as a share of its place on the x axis, where one point of
+    the page is `across` places: 0.9, or less where that would leave less than LEAST_BAR_GAP of white to the
+    next bar (a few hundred numbers side by side would close into one black band). A bar is never narrower
+    than that gap itself: with more numbers than the page can keep apart, the white goes before a bar does."""
+    gap = LEAST_BAR_GAP * across
+    return max(min(0.9, 1 - gap), gap)
+
+
+def plot_rarefaction_counts(method, out_png, title=None):
+    """
+    The rarefaction figure of the lab's genome paper (Wang et al., Figure 4): one panel per gene number,
+    the fewest genes at the top; in each, a black bar per number of ecotypes that occurred. A bar is as tall
+    as its number of runs and never lower than one point, so that a single run shows. Every panel has the
+    same categories and the same height scale, so the panels can be read against one another. The bars are
+    all drawn alike: none is set apart, the most frequent number's neither. method: one entry of
+    load_rarefaction_counts.
+    Returns True if a figure was written.
+    """
+    levels = [level for level in method["levels"] if level["counts"]]
+    if not levels:
+        return False
+    categories = sorted({count for level in levels for count in level["counts"]})
+    position = {count: i for i, count in enumerate(categories)}
+    tallest = max(n for level in levels for n in level["counts"].values())
+    runs = {level["replicates"] + level["without_result"] for level in levels}
+    fig, axes = plt.subplots(len(levels), 1, sharex=True, sharey=True, squeeze=False,
+                             figsize=(min(COUNTS_FIGURE_MAX_WIDTH, max(6.0, 0.42 * len(categories) + 2.4)),
+                                      max(3.2, 1.25 * len(levels) + 1.5)))
+    for ax, level in zip(axes[:, 0], levels):
+        ax.set_axisbelow(True)
+        ax.grid(axis="both", color="#e6e6e6", linewidth=0.8, zorder=0)
+        ax.set_ylim(0, tallest * 1.08)
+        # A bar is as tall as a number of runs: whole numbers, and few enough to stand clear of one another
+        # beside a panel that is one of seven.
+        ax.yaxis.set_major_locator(MaxNLocator(nbins=4, integer=True))
+        ax.set_xlim(-0.6, len(categories) - 0.4)
+        # A band over the panel with its gene number, as ggplot draws a facet's strip.
+        ax.add_patch(Rectangle((0, 1), 1, 0.26, transform=ax.transAxes, clip_on=False,
+                               facecolor="#d9d9d9", edgecolor="#333333", linewidth=0.8))
+        ax.text(0.5, 1.13, _strip_label(level), transform=ax.transAxes, ha="center", va="center", fontsize=10)
+        for spine in ax.spines.values():
+            spine.set_color("#333333")
+            spine.set_linewidth(0.8)
+        ax.tick_params(length=3, labelsize=9)
+    last = axes[-1, 0]
+    last.set_xlabel(f"Number of {_counted(method)}", fontsize=11)
+    of = f"(out of {next(iter(runs)):,})" if len(runs) == 1 else ""
+    # On a line of its own where the panels are too few for the whole label to fit beside them.
+    fig.supylabel("Number of replicate runs" + (("\n" if len(levels) < 3 else " ") + of if of else ""), fontsize=11)
+    height = fig.get_figheight()
+    if title:
+        # Placed in inches from the top, as the tree figures' titles are, with the panels laid out below it.
+        fig.text(0.02, 1 - 0.08 / height, title, ha="left", va="top", fontsize=11)
+
+    def name_bars(every, turned):
+        """Write their numbers under the bars (every `every`-th), lay the figure out, and return how much of
+        the room between two bars the widest number takes: from 1 on they run into one another."""
+        places = _bars_to_name(len(categories), every, modal)
+        last.set_xticks(places)
+        last.set_xticklabels([str(categories[place]) for place in places], rotation=90 if turned else 0)
+        fig.tight_layout(rect=(0.02, 0, 1, 1 - 0.30 / height if title else 1), h_pad=1.6)
+        apart = last.transData.transform((1, 0))[0] - last.transData.transform((0, 0))[0]
+        return max(name.get_window_extent().width for name in last.get_xticklabels()) / apart
+
+    # The numbers are categories, each beside the next that occurred, so a bar without its number under it
+    # cannot be told from its neighbours. Every bar is named where the numbers have room: level, or else
+    # turned on their side. Only where even those run into one another is every second, third ... bar named,
+    # the most frequent number of each panel before any other (the whole core genome's first).
+    modal = [position[level["mode"]] for level in reversed(levels)]
+    if name_bars(1, False) >= 1 and (crowding := name_bars(1, True)) >= 1:
+        name_bars(math.floor(crowding) + 1, True)
+
+    # The bars are drawn last, on the layout as it now stands: two of their measures are taken on the page
+    # and not on the axes. They are black and have no edge. A bar is as tall as its number of runs, but never
+    # lower than LEAST_BAR_HEIGHT: one run among a hundred or five hundred would be lower than the axis line
+    # it stands on is thick, and nothing of it would be left to see. For its width see _bar_width.
+    for ax, level in zip(axes[:, 0], levels):
+        across, up = _a_point(ax)
+        ax.bar([position[c] for c in level["counts"]],
+               [max(n, LEAST_BAR_HEIGHT * up) for n in level["counts"].values()],
+               width=_bar_width(across), color="black", linewidth=0, zorder=3)
     os.makedirs(os.path.dirname(os.path.abspath(out_png)), exist_ok=True)
     fig.savefig(out_png, dpi=150)
     plt.close(fig)
@@ -603,6 +857,21 @@ def plot_folder(ecosim_dir, output_dir, clone_map_path=None, gene_count="max", t
         rarefaction = load_rarefaction_support(ecosim_dir)
         if rarefaction is None:
             print(f"No {SUPPORT_CSV} (no rarefaction replicates?); skipping the summary and tracks figures.")
+
+    # The rarefaction's own figure, one per method: how many replicates gave each number of ecotypes.
+    if trees:
+        try:
+            counts = load_rarefaction_counts(ecosim_dir)
+        except (OSError, ValueError) as e:  # the other plots do not need the table
+            print(f"❌ Failed to plot the rarefaction counts: {e}")
+            counts = []
+        for method in counts:
+            suffix = "" if method["method"] == "ecosim" else f"_{method['method']}"
+            try:
+                plot_rarefaction_counts(method, os.path.join(output_dir, f"{COUNTS_FIGURE}{suffix}.png"),
+                                        title=f"Rarefaction of the number of {_counted(method)}: {method['name']}")
+            except Exception as e:
+                print(f"❌ Failed to plot the rarefaction counts of {method['method']}: {e}")
 
     plotted = 0
     for xml_file in xml_files:

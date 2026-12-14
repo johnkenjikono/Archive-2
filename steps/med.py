@@ -63,8 +63,9 @@ def _is_outgroup(name, outgroup):
     return outgroup is not None and (name == outgroup or outgroup in name)
 
 
-def read_variable_columns(alignment_fasta, outgroup=None):
-    """(genome names, alignment length, uint8 matrix of the variable columns), outgroup excluded."""
+def read_variable_columns(alignment_fasta, outgroup=None, with_positions=False):
+    """(genome names, alignment length, uint8 matrix of the variable columns), outgroup excluded.
+    With with_positions, also the alignment column of each matrix column."""
     def rows():
         with open(alignment_fasta) as handle:
             for title, seq in SimpleFastaParser(handle):
@@ -84,7 +85,8 @@ def read_variable_columns(alignment_fasta, outgroup=None):
             variable |= row != first
     if not names:
         raise ValueError(f"no ingroup sequences in {alignment_fasta}")
-    return names, len(first), np.array([row[variable] for _, row in rows()]).reshape(len(names), -1)
+    matrix = np.array([row[variable] for _, row in rows()]).reshape(len(names), -1)
+    return (names, len(first), matrix) + ((np.flatnonzero(variable),) if with_positions else ())
 
 
 def column_entropy(block):
@@ -124,11 +126,42 @@ def decompose(matrix, m=0.3, d=3, M=4):
 
 def relocate(matrix, final, outliers):
     """Add each outlier to the final node whose consensus is nearest (Hamming on variable columns)."""
+    if not len(outliers):
+        # Nothing to place; and where no column varies there is one node and nothing to tell nodes apart by.
+        return [np.asarray(idx, dtype=int) for idx in final]
     alphabet = np.unique(matrix)
     consensus = [alphabet[np.argmax([(matrix[idx] == a).sum(axis=0) for a in alphabet], axis=0)] for idx in final]
     nearest = [int(np.argmin([(matrix[o] != rep).sum() for rep in consensus])) for o in outliers]
     return [np.concatenate([idx, [o for o, k in zip(outliers, nearest) if k == i]]).astype(int)
             for i, idx in enumerate(final)]
+
+
+def rarefaction_counts(alignment_fasta, column_ranges, outgroup=None, m=0.3, d=3, M=None):
+    """The number of MED nodes on parts of an alignment, one answer per entry of column_ranges: a list of
+    (start, end) column ranges (0-based, end exclusive; the genes of one rarefaction replicate), or None
+    for every column. Nothing is written. The alignment is read once.
+
+    Columns keep the alignment's order whatever order the ranges come in, so a tie between two columns
+    of equal entropy is broken the same way as on the whole alignment. Relocating outliers adds genomes
+    to nodes and never a node, so it is not needed for the count.
+
+    A gap is a character like any other to MED, so the padding of a gene that some genomes lack can split
+    a node. Step 7 does not draw such genes; only the whole alignment (None) holds them, and its number
+    can differ from the drawn subsets' for that reason too, not only for its number of genes.
+    """
+    names, _, matrix, positions = read_variable_columns(alignment_fasta, outgroup, with_positions=True)
+    M = max(4, round(len(names) / 5000)) if M is None else M
+    counts = []
+    for ranges in column_ranges:
+        if ranges is None:
+            part = matrix
+        else:
+            inside = np.zeros(len(positions), dtype=bool)
+            for start, end in ranges:
+                inside |= (positions >= start) & (positions < end)
+            part = matrix[:, inside]
+        counts.append(len(decompose(part, m, d, M)[0]))
+    return counts
 
 
 def run_med(alignment_fasta, out_dir, outgroup=None, clone_map=None, m=0.3, d=3, M=None):

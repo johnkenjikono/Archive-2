@@ -17,6 +17,7 @@ from Bio import Phylo
 import pipeline
 from pipeline import oversampled_size, run_tree_pipeline
 from steps.dedup_clones import trim_representatives
+from steps.test_rarefaction_counts import fake_ecosim, two_ecotypes
 
 CLONE_MAP_HEADER = ["representative", "member", "group_size", "differences", "divergence"]
 
@@ -186,8 +187,9 @@ def tree_leaves(path):
 
 class TreeLimitTest(unittest.TestCase):
     """The tree builder takes the first TREE_SEQ_CAP rows of the sorted FASTA and no more, while steps 7-9
-    went on with every row. The genomes past the limit stayed in the rarefaction FASTAs and the clone map
-    and got no ecotype, and since step 4 puts the rows in name order they were the highest accessions."""
+    went on with every row. The genomes past the limit stayed in what step 7 wrote for EcoSim and in the
+    clone map and got no ecotype, and since step 4 puts the rows in name order they were the highest
+    accessions."""
 
     # Eight distinct genomes and a clone of the first, against a limit of 5 sequences (the root and 4 others).
     SEQS = {"outgroup": "AAAAAAAAAA", **{f"GCA_00000000{i}.1": f"{i:04b}".replace("0", "CA").replace("1", "GT") + "TT"
@@ -196,36 +198,61 @@ class TreeLimitTest(unittest.TestCase):
     HEADER = ("FT   feature         1..4\nFT                   /label=geneA.aln\n"
               "FT   feature         5..10\nFT                   /label=geneB.aln\n")
 
-    def run_steps(self, stop_step=7, start_step=4, base=None, **settings):
+    def run_steps(self, stop_step=8, start_step=4, base=None, **settings):
         """Real steps start_step to stop_step with the tree limit at 5, in a new folder or in the folder base
-        of an earlier call; returns that folder."""
+        of an earlier call; returns that folder. In step 8 EcoSim is stood in for, and its inputs are kept
+        for the tests to read: self.ecosim notes what the step gave EcoSim on the shared tree, and
+        self.stock_runner what it gave the stock runner, which only a run with a tree per replicate calls."""
         if base is None:
             tmp = tempfile.TemporaryDirectory()
             self.addCleanup(tmp.cleanup)
             base = Path(tmp.name)
             (base / "core_gene_alignment.aln").write_text("".join(f">{name}\n{seq}\n" for name, seq in self.SEQS.items()))
             (base / "core_alignment_header.embl").write_text(self.HEADER)
+            (base / "ecosim.jar").write_text("")  # step 8 looks for the jar; neither stand-in opens it
         with mock.patch.object(pipeline, "TREE_SEQ_CAP", 5), \
                 mock.patch.object(pipeline, "make_trees_batch", side_effect=first_rows_tree), \
+                mock.patch.object(pipeline, "ECOSIM_JAR", str(base / "ecosim.jar")), \
+                mock.patch.object(pipeline, "run_ecosim_batch", return_value=(2, 0)) as self.stock_runner, \
+                fake_ecosim() as self.ecosim, \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             run_tree_pipeline(str(base / "core_gene_alignment.aln"), start_step, "outgroup", str(base), threads=1,
-                              stop_step=stop_step, gene_counts=[1], replicates=1, **settings)
+                              stop_step=stop_step, gene_counts=[1], replicates=1,
+                              keep={"rarefaction", "rerooted_tree"}, **settings)
         return base
 
     def genomes_in(self, base):
-        """The genomes in the rooted tree, in the full core genome's FASTA for EcoSim and in the clone map
-        (None without one)."""
+        """The genomes in the rooted tree, in the genome list that step 8 gave EcoSim with that tree, and in
+        the clone map (None without one)."""
+        (names, tree), = self.ecosim.prepared  # EcoSim is given the tree once, for every replicate
+        self.assertEqual(tree, base / "rerooted_trees" / "core_gene_alignment.nwk")
         clone_map = base / "ecosim_output_core_gene_alignment" / "clone_groups.csv"
-        return (tree_leaves(base / "rerooted_trees" / "core_gene_alignment.nwk"),
-                sorted(fasta_ids(base / "rarefaction_fastas_core_gene_alignment" / "full_core_genome.fasta")),
+        return (tree_leaves(tree), sorted(fasta_ids(names)),
                 sorted(set(clone_map_members(clone_map).values())) if clone_map.exists() else None)
 
     def test_a_run_that_goes_on_to_ecosim_is_cut_to_the_limit_before_the_tree(self):
-        tree, fasta, representatives = self.genomes_in(self.run_steps())
+        tree, given, representatives = self.genomes_in(self.run_steps())
         self.assertEqual(len(tree), 5)
         self.assertIn("outgroup", tree)
-        self.assertEqual(fasta, tree)  # it held all nine, four of them without a leaf in the tree
+        self.assertEqual(given, tree)  # EcoSim was given all nine, four of them without a leaf in the tree
         self.assertEqual(representatives, tree)
+
+    def test_with_a_tree_per_replicate_every_fasta_for_ecosim_holds_the_genomes_of_its_tree(self):
+        # In this mode step 7 still writes a FASTA for each replicate and for the full core genome, all from
+        # the sorted FASTA that step 4 cut, and step 7b builds a tree on each.
+        base = self.run_steps(shared_tree=False)
+        given = self.stock_runner.call_args.kwargs
+        rooted = tree_leaves(base / "rerooted_trees" / "core_gene_alignment.nwk")
+        self.assertEqual(len(rooted), 5)
+        fastas = sorted(Path(given["fasta_dir"]).glob("*.fasta"))
+        self.assertEqual([fasta.stem for fasta in fastas], ["full_core_genome", "sim_species_g1_t1"])
+        for fasta in fastas:
+            with self.subTest(fasta=fasta.stem):
+                self.assertEqual(sorted(fasta_ids(fasta)), rooted)
+                self.assertEqual(tree_leaves(Path(given["tree_dir"]) / f"{fasta.stem}_tree.nwk"), rooted)
+        representatives = clone_map_members(base / "ecosim_output_core_gene_alignment" / "clone_groups.csv").values()
+        self.assertEqual(sorted(set(representatives)), rooted)
+        self.assertEqual(self.ecosim.prepared, [])  # and nothing was run on the one tree
 
     def test_the_cut_is_the_seeded_pick_and_not_the_first_rows_by_name(self):
         picks = {seed: self.genomes_in(self.run_steps(seed=seed))[0] for seed in range(1, 7)}
@@ -241,8 +268,8 @@ class TreeLimitTest(unittest.TestCase):
 
     def test_without_dedup_the_run_is_cut_to_the_limit_too(self):
         # --no-dedup leaves no clone map for the pick to rewrite.
-        tree, fasta, representatives = self.genomes_in(self.run_steps(dedup=False))
-        self.assertEqual((len(tree), fasta, representatives), (5, tree, None))
+        tree, given, representatives = self.genomes_in(self.run_steps(dedup=False))
+        self.assertEqual((len(tree), given, representatives), (5, tree, None))
 
     def test_a_run_that_stops_at_the_tree_keeps_every_genome(self):
         base = self.run_steps(stop_step=6)
@@ -251,13 +278,13 @@ class TreeLimitTest(unittest.TestCase):
 
     def test_a_resume_that_would_build_the_tree_on_part_of_an_uncut_set_is_refused(self):
         # A run that stops at step 6 or earlier keeps every genome. Resumed at step 5 to go on to EcoSim, the
-        # tree builder took the first rows by name and the rest stayed in the FASTAs without a leaf.
+        # tree builder took the first rows by name and the rest stayed in EcoSim's inputs without a leaf.
         base = self.run_steps(stop_step=4)
         with self.assertRaises(SystemExit) as stopped:
             self.run_steps(base=base, start_step=5)
         self.assertEqual(stopped.exception.code, 1)
-        tree, fasta, representatives = self.genomes_in(self.run_steps(base=base))  # at step 4, as the stop says
-        self.assertEqual((len(tree), fasta, representatives), (5, tree, tree))
+        tree, given, representatives = self.genomes_in(self.run_steps(base=base))  # at step 4, as the stop says
+        self.assertEqual((len(tree), given, representatives), (5, tree, tree))
 
     def test_per_draw_trees_on_part_of_an_uncut_set_are_refused_too(self):
         base = self.run_steps(stop_step=6)
@@ -267,10 +294,10 @@ class TreeLimitTest(unittest.TestCase):
 
     def test_a_resume_that_builds_no_tree_goes_on_with_every_genome(self):
         # --stop-step 6, then --start-step 7 on the shared tree: the tree of every genome is already built,
-        # and the FASTAs and the clone map hold the same nine.
+        # and the genome list for EcoSim and the clone map hold the same nine.
         base = self.run_steps(stop_step=6)
-        tree, fasta, representatives = self.genomes_in(self.run_steps(base=base, start_step=7))
-        self.assertEqual((len(tree), fasta, representatives), (9, tree, tree))
+        tree, given, representatives = self.genomes_in(self.run_steps(base=base, start_step=7))
+        self.assertEqual((len(tree), given, representatives), (9, tree, tree))
 
 
 class CommandLineTest(unittest.TestCase):
@@ -352,12 +379,19 @@ class PanarooOutputTest(unittest.TestCase):
         self.work = Path(tmp.name)
         self.species = self.work / "Test_species"
         (self.work / "ecosim.jar").write_text("")
-        # main() refuses a run through step 8 without EcoSim's helper folder, which not every machine has.
+        # main() refuses a run through step 8 without EcoSim's helper folder, which not every machine has,
+        # and on the shared tree without the Java compiler, which not every machine has either.
         (self.work / "ecosim" / "bin").mkdir(parents=True)
+        javac = mock.patch.object(pipeline.shutil, "which", return_value="javac")
+        javac.start()
+        self.addCleanup(javac.stop)
 
-    def main(self, *flags, panaroo=None):
+    def main(self, *flags, panaroo=None, ecotypes=two_ecotypes):
         """With panaroo, runs from step 3: {file name: text} that the fake Panaroo leaves in
-        output_roary/results. Without it, flags say where to resume."""
+        output_roary/results. Without it, flags say where to resume. ecotypes: what the stand-in for EcoSim
+        answers each of its runs with (steps.test_rarefaction_counts.fake_ecosim). Step 10's figures, which
+        take most of a run's time and are not looked at here, are not drawn. What the run printed is kept in
+        self.log."""
         def fake_panaroo(gff_files, roary_dir, threads, error_log=None):
             shutil.rmtree(roary_dir / "results", ignore_errors=True)  # as run_panaroo does
             (roary_dir / "results").mkdir(parents=True)
@@ -377,16 +411,27 @@ class PanarooOutputTest(unittest.TestCase):
             flags = ("--start-step", "3", *flags)
         argv = ["pipeline.py", "--species", "Test species", "--workdir", str(self.work), "--no-auto-outgroup",
                 "--outgroup-id", "outgroup", "--gene-counts", "1", "--replicates", "1", *flags]
-        with mock.patch.object(sys, "argv", argv), \
-                mock.patch.object(pipeline, "run_panaroo", side_effect=fake_panaroo), \
-                mock.patch.object(pipeline, "collect_provenance", return_value={}), \
-                mock.patch.object(pipeline, "make_trees_batch", side_effect=fake_trees), \
-                mock.patch.object(pipeline, "find_fasttree_executable", return_value="veryfasttree"), \
-                mock.patch.object(pipeline, "double_precision_route", return_value="flag"), \
-                mock.patch.object(pipeline, "ECOSIM_JAR", str(self.work / "ecosim.jar")), \
-                mock.patch.object(pipeline, "ECOSIM_DIR", str(self.work / "ecosim")), \
-                mock.patch.object(pipeline, "run_ecosim_batch", return_value=(1, 0)):  # one run finished, none failed
-            pipeline.main()
+        log = io.StringIO()
+        try:
+            with mock.patch.object(sys, "argv", argv), \
+                    mock.patch.object(pipeline, "run_panaroo", side_effect=fake_panaroo), \
+                    mock.patch.object(pipeline, "collect_provenance", return_value={}), \
+                    mock.patch.object(pipeline, "make_trees_batch", side_effect=fake_trees), \
+                    mock.patch.object(pipeline, "find_fasttree_executable", return_value="veryfasttree"), \
+                    mock.patch.object(pipeline, "double_precision_route", return_value="flag"), \
+                    mock.patch.object(pipeline, "ECOSIM_JAR", str(self.work / "ecosim.jar")), \
+                    mock.patch.object(pipeline, "ECOSIM_DIR", str(self.work / "ecosim")), \
+                    mock.patch.object(pipeline, "run_ecosim_batch", side_effect=AssertionError("not on one tree")), \
+                    mock.patch.object(pipeline, "plot_folder", return_value=0), \
+                    fake_ecosim(ecotypes) as ecosim, contextlib.redirect_stdout(log):
+                pipeline.main()
+        finally:
+            self.log = log.getvalue()
+        # A run that includes step 8 has got to EcoSim, and no other has: it is at the end of that step that
+        # the Panaroo folder goes or is left.
+        steps = dict(zip(flags, flags[1:]))  # each flag with what follows it
+        includes_step_8 = int(steps.get("--start-step", 1)) <= 8 <= int(steps.get("--stop-step", 10))
+        self.assertEqual(len(ecosim.prepared), int(includes_step_8), self.log)
 
     @staticmethod
     def results(tag):
@@ -433,6 +478,19 @@ class PanarooOutputTest(unittest.TestCase):
         self.main("--stop-step", "7", panaroo=self.results("first"))
         self.assertTrue((self.species / "output_roary" / "results" / "core_gene_alignment.aln").exists())
         self.main("--start-step", "8")
+        self.assertFalse((self.species / "output_roary").exists())
+        self.assertEqual(self.saved(), ["gene_presence_absence.csv", "summary_statistics.txt"])
+
+    def test_a_run_that_step_8_stops_leaves_the_panaroo_folder_for_the_rerun_to_delete(self):
+        # EcoSim gives no result, so the run has not got through step 8. It may yet have to go back to
+        # steps 4-7, which read the alignment, and with the annotations deleted only Bakta could make it again.
+        said = io.StringIO()  # a step that stops says why on stderr
+        with self.assertRaises(SystemExit) as stopped, contextlib.redirect_stderr(said):
+            self.main(panaroo=self.results("first"), ecotypes=lambda length, names: None)
+        self.assertEqual(stopped.exception.code, 1)
+        self.assertIn("--start-step 8", said.getvalue())
+        self.assertTrue((self.species / "output_roary" / "results" / "core_gene_alignment.aln").exists())
+        self.main("--start-step", "8")  # the rerun that the stop names
         self.assertFalse((self.species / "output_roary").exists())
         self.assertEqual(self.saved(), ["gene_presence_absence.csv", "summary_statistics.txt"])
 

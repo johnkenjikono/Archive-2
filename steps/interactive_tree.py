@@ -2,7 +2,8 @@
 Interactive ecotype tree: one self-contained HTML file, no server or internet needed.
 
 Opens on the full core genome EcoSim tree (or the replicate with the most genes) with
-each ecotype collapsed to a wedge, next to how often rarefaction subsets recover it.
+each ecotype collapsed to a wedge, next to how often rarefaction subsets recover it
+(and, in a last column "all", how often the other runs of the whole core genome do).
 Clicking an ecotype zooms into it with every strain drawn and named; "All strains"
 shows the whole tree expanded. Hovering or clicking a strain shows its ecotype, the
 clones collapsed into it, and whatever metadata earlier steps saved next to the XML:
@@ -24,11 +25,11 @@ from pathlib import Path
 from Bio import Phylo
 
 try:
-    from steps.parsing import parse_ecosim_xml, load_clone_map, FULL_CORE_XML
-    from steps.visualize_ecotypes import _ecotype_colors, SINGLETON_COLOR
+    from steps.parsing import parse_ecosim_xml, load_clone_map, FULL_CORE_XML, WHOLE_CORE_LEVEL, WHOLE_CORE_SUPPORT
+    from steps.visualize_ecotypes import _ecotype_colors, load_rarefaction_counts, SINGLETON_COLOR
 except ImportError:  # run as a script: python steps/interactive_tree.py
-    from parsing import parse_ecosim_xml, load_clone_map, FULL_CORE_XML
-    from visualize_ecotypes import _ecotype_colors, SINGLETON_COLOR
+    from parsing import parse_ecosim_xml, load_clone_map, FULL_CORE_XML, WHOLE_CORE_LEVEL, WHOLE_CORE_SUPPORT
+    from visualize_ecotypes import _ecotype_colors, load_rarefaction_counts, SINGLETON_COLOR
 
 BRANCH_COLOR = "#555555"
 
@@ -113,8 +114,15 @@ def write_interactive_tree(ecosim_out_dir, out_html=None):
     def genomes_of(names):
         return sum(len(clones.get(name, [name])) for name in names)
 
-    gene_counts = sorted(int(k[len("support_g"):]) for k in next(iter(recovery.values()), {})
-                         if k.startswith("support_g"))
+    # The support columns in the order they are shown: one for each gene number and, last, the one of the
+    # whole core genome's other runs ("all") where step 9 wrote it. Those runs are no gene subsets, and the
+    # page names the column for what it is.
+    saved_columns = next(iter(recovery.values()), {})
+    support_columns = {g: f"support_g{g}" for g in sorted(int(k[len("support_g"):]) for k in saved_columns
+                                                          if k.startswith("support_g"))}
+    if WHOLE_CORE_SUPPORT in saved_columns:
+        support_columns[WHOLE_CORE_LEVEL] = WHOLE_CORE_SUPPORT
+    gene_counts = list(support_columns)
 
     # One overview row per collapsed clade: the highest node whose tips all share an ecotype.
     nodes, rows, index_of = [], [], {}
@@ -147,7 +155,7 @@ def write_interactive_tree(ecosim_out_dir, out_html=None):
         row["split"] = eco is not None and crowns_of[eco] > 1
         row["sh"] = (support.get(str(eco)) or {}).get("sh_support", "")
         saved = recovery.get(str(eco))
-        row["support"] = [float(saved[f"support_g{g}"]) for g in gene_counts] if saved else None
+        row["support"] = [float(saved[column]) for column in support_columns.values()] if saved else None
 
     tip_info = []
     for tip in tips:
@@ -172,15 +180,24 @@ def write_interactive_tree(ecosim_out_dir, out_html=None):
     species = params.get("species") or folder.parent.name.replace("_", " ")
     source = "full core genome" if xml_path.name == FULL_CORE_XML else result["file"]
     n_genomes = genomes_of(t.name for t in tips)
-    title = f"{species} · {n_genomes} genomes · {len(result['ecotypes'])} ecotypes ({source})"
+    n_ecotypes = len(result["ecotypes"])
+    title = f"{species} · {n_genomes} genomes · {n_ecotypes} ecotype{'' if n_ecotypes == 1 else 's'} ({source})"
     # EcoSim only knows the downloaded outgroup as "outgroup"; the run parameters hold its real name. A result
     # rooted on another leaf (--outgroup-id, a type strain) is named by that leaf, the rule the static plots
     # follow (_downloaded_outgroup_label): after a resume that roots the tree elsewhere, the record still
     # names the downloaded genome.
     root_name = params.get("outgroup") if outgroup == "outgroup" else outgroup
     subtitle = f"Rooted with outgroup{f' {root_name}' if root_name else ''}; outgroup branch not drawn" if outgroup else ""
+    try:
+        rarefaction = load_rarefaction_counts(str(folder))
+    except (OSError, ValueError) as problem:  # the tree and its ecotypes do not need the table
+        print(f"Warning: {problem}. The page is written without its Rarefaction view.")
+        rarefaction = []
     data = {"title": title, "subtitle": subtitle, "gene_counts": gene_counts, "has_lengths": has_lengths,
-            "nodes": nodes, "rows": rows, "tips": tip_info}
+            "nodes": nodes, "rows": rows, "tips": tip_info,
+            # The Rarefaction view: per method and gene number, how many replicates gave each number of
+            # ecotypes (step 9's rarefaction_counts.csv). Empty without that table.
+            "rarefaction": rarefaction, "n_ecotypes": n_ecotypes}
     page = (_TEMPLATE
             .replace("__TITLE__", html.escape(title))
             .replace("__SUBTITLE__", html.escape(subtitle))
@@ -201,6 +218,7 @@ h1{font-size:15px;margin:0 0 3px}
 #subtitle{margin:0 0 7px;color:#666;font-size:12px}
 nav a{display:inline-block;padding:3px 10px;margin-right:4px;border:1px solid #ccc;border-radius:4px;color:#222;
   text-decoration:none;background:#fff}
+nav a[hidden]{display:none}
 nav a[aria-current=page]{background:#222;border-color:#222;color:#fff}
 nav span{margin-left:8px;color:#666}
 #tree{flex:1;min-height:0;overflow:auto}
@@ -225,13 +243,15 @@ svg text{font-size:11px;fill:#444}
 </style></head><body>
 <div id="main">
 <header><h1>__TITLE__</h1><p id="subtitle">__SUBTITLE__</p>
-<nav><a id="to-overview" href="#">Ecotypes</a><a id="to-all" href="#all">All strains</a><span id="where"></span></nav></header>
+<nav><a id="to-overview" href="#">Ecotypes</a><a id="to-all" href="#all">All strains</a><a id="to-rarefaction" href="#rarefaction">Rarefaction</a><span id="where"></span></nav></header>
 <div id="tree"></div>
 </div>
 <div id="panel"></div>
 <script>
 const DATA = __DATA__;
 const {nodes: NODES, rows: ROWS, tips: TIPS, gene_counts: GENES} = DATA;
+const RARE = DATA.rarefaction || [];
+document.getElementById("to-rarefaction").hidden = !RARE.length;
 const box = document.getElementById("tree"), panel = document.getElementById("panel");
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const kids = NODES.map(() => []);
@@ -251,6 +271,9 @@ const pct = v => `${Math.round(v * 100)}%`;
 const genomesText = r => `${r.genomes} genome${r.genomes === 1 ? "" : "s"}` +
   (r.unique !== r.genomes ? ` · ${r.unique} unique` : "");
 const rowLabel = r => r.eco === null ? r.name : `E${r.eco}`;
+// What a support column is a share of: the subsets of its gene number or, for the last column ("all"), the
+// runs of the whole core genome other than the one that is the species' result. Those are no gene subsets.
+const sharedOf = g => g === "all" ? "the other runs of the whole core genome" : `${g}-gene subsets`;
 const target = r => r.eco === null ? "#all" : `#E${r.eco}`;
 
 function heatHeader(x, y) {
@@ -297,7 +320,7 @@ function overview() {
       `<text x="${labelX + 38}" y="${m + 4}">${genomesText(r)}${r.split ? " · split clade" : ""}</text>`;
     (r.support || []).forEach((v, c) => {
       const cy = m - 8, cx = heatX + 4 + c * CELL;
-      out += `<rect x="${cx + 1}" y="${cy}" width="${CELL - 2}" height="16" fill="${heat(v)}"><title>${esc(rowLabel(r))}: recovered in ${pct(v)} of ${GENES[c]}-gene subsets</title></rect>` +
+      out += `<rect x="${cx + 1}" y="${cy}" width="${CELL - 2}" height="16" fill="${heat(v)}"><title>${esc(rowLabel(r))}: recovered in ${pct(v)} of ${sharedOf(GENES[c])}</title></rect>` +
         `<text x="${cx + CELL / 2}" y="${m + 4}" text-anchor="middle" style="fill:${v >= .6 ? "#fff" : "#223"};font-size:10px;pointer-events:none">${pct(v)}</text>`;
     });
     out += `</g>`;
@@ -374,7 +397,7 @@ function detail(d) {
       `<text class="lab" x="${labelX}" y="${ly}">${esc(rowLabel(r))}</text>` +
       `<text x="${labelX + 32}" y="${ly}">${r.genomes} genome${r.genomes === 1 ? "" : "s"}</text>`;
     (r.support || []).forEach((v, c) => {
-      tracks += `<rect x="${heatX + 4 + c * CELL + 1}" y="${a + .5}" width="${CELL - 2}" height="${Math.max(b - a - 1, 1)}" fill="${heat(v)}"><title>${esc(rowLabel(r))}: recovered in ${pct(v)} of ${GENES[c]}-gene subsets</title></rect>`;
+      tracks += `<rect x="${heatX + 4 + c * CELL + 1}" y="${a + .5}" width="${CELL - 2}" height="${Math.max(b - a - 1, 1)}" fill="${heat(v)}"><title>${esc(rowLabel(r))}: recovered in ${pct(v)} of ${sharedOf(GENES[c])}</title></rect>`;
     });
     tracks += `</g>`;
   });
@@ -401,7 +424,96 @@ function restoringFocus(html) {
   box.innerHTML = html;
   if (keep != null) box.querySelector(`[data-z="${f.dataset.z}"],[data-i="${f.dataset.i}"]`)?.focus();
 }
-const draw = () => restoringFocus(view === "overview" ? overview() : detail(current));
+const draw = () => restoringFocus(view === "overview" ? overview() : view === "rarefaction" ? rarefaction() : detail(current));
+
+// One block per method; in it one panel per gene number, the fewest genes on top. Every panel has the same
+// categories (each number of ecotypes that occurred anywhere) and the same height scale, as in the figure
+// rarefaction_ecotype_counts.png, so the panels read against one another.
+const counted = (m, n) => (m.method === "ecosim" ? "ecotype" : "cluster") + (n === 1 ? "" : "s");
+// The runs of a gene number, with and without a result, and whether it is the whole core genome.
+const runsOf = l => l.replicates + l.without_result, isWhole = l => l.level === "all";
+// What a replicate is for Ecotype Simulation where every replicate ran on the one tree.
+const ON_ONE_TREE = " Ecotype Simulation reads the tree and never the sequences, so on the one tree a gene subset " +
+  "changes only the alignment length it is told.";
+// How the replicates of Ecotype Simulation were run, as the table's fit column says it.
+const HOW_RUN = {
+  each: "Every replicate ran on the same tree: the model was fitted anew and the ecotypes demarcated." + ON_ONE_TREE,
+  once: "Every replicate ran on the same tree and with one fit of the model, made on the largest gene number: " +
+    "only the demarcation was run again, at the length of the gene subset's alignment." + ON_ONE_TREE +
+    " The fit's tolerance is kept, so at gene numbers too short for the model to match the tree at that tolerance " +
+    "the demarcation splits the clades by size alone, and the replicates of such a gene number all give about the " +
+    "same number, set by the one fit.",
+  own_tree: "Every replicate ran on a tree of its own, built from its genes.",
+};
+// Under the list of any other method (MED, fastbaps): what its numbers are, since they stand beside those of
+// Ecotype Simulation and are read against them.
+const otherMethod = m => `${esc(m.name)} gives its own answer on the alignment columns of each subset's genes: ` +
+  `nothing in these numbers comes from Ecotype Simulation.` +
+  (m.levels.some(l => isWhole(l) && runsOf(l) === 1)
+    ? ` It has no random element, so the whole core genome is one run.` : ``) +
+  ` More genes give it more variable sites to split on, so its number can keep rising with the gene number and ` +
+  `need not settle as Ecotype Simulation's does.`;
+// The places under the bars (0 to count - 1) that get their number written where only every `every`-th has
+// room for it: those in `first`, in that order, and then every `every`-th, each left out if it is nearer than
+// `every` places to one already taken. As _bars_to_name of steps/visualize_ecotypes.py names them in the figure.
+function placesToName(count, every, first) {
+  const named = [];
+  for (const place of [...first, ...Array.from({length: Math.ceil(count / every)}, (_, k) => k * every)])
+    if (named.every(taken => Math.abs(place - taken) >= every)) named.push(place);
+  return named;
+}
+function rarefaction() {
+  // 18px narrower than the box: the panels are taller than it, and its scrollbar takes that much.
+  const W = Math.max(box.clientWidth - 18, 640), left = 70, PH = 84, STRIP = 20, GAP = 12;
+  let y = 16, h = "";
+  for (const m of RARE) {
+    const levels = m.levels.filter(l => Object.keys(l.counts).length);
+    if (!levels.length) continue;
+    const cats = [...new Set(levels.flatMap(l => Object.keys(l.counts).map(Number)))].sort((a, b) => a - b);
+    const tallest = Math.max(...levels.flatMap(l => Object.values(l.counts)));
+    const runs = new Set(levels.map(l => l.replicates + l.without_result));
+    const plotW = Math.min(W - left - 30, Math.max(280, cats.length * 44)), step = plotW / cats.length;
+    const every = Math.ceil(cats.length / Math.max(1, Math.floor(plotW / 26)));
+    const top0 = y + 12;
+    h += `<text class="lab" x="${left}" y="${y}">${esc(m.name)}</text>`;
+    y += 12;
+    for (const l of levels) {
+      const top = y + STRIP, base = top + PH;
+      h += `<rect x="${left}" y="${y}" width="${plotW}" height="${STRIP}" fill="#d9d9d9" stroke="#333"/>` +
+        `<text x="${left + plotW / 2}" y="${y + 14}" text-anchor="middle" style="fill:#222">${esc(l.label)}</text>` +
+        `<rect x="${left}" y="${top}" width="${plotW}" height="${PH}" fill="#fff" stroke="#333"/>`;
+      for (const f of tallest % 2 ? [0, 1] : [0, .5, 1]) {
+        const gy = base - f * (PH - 8);
+        if (f) h += `<path d="M${left},${gy}h${plotW}" stroke="#e6e6e6"/>`;
+        h += `<text class="axis" x="${left - 6}" y="${gy + 4}" text-anchor="end">${Math.round(f * tallest)}</text>`;
+      }
+      cats.forEach((c, k) => {
+        const n = l.counts[c] || 0;
+        if (!n) return;
+        // No edge of another color: it would cover a bar of one run among a hundred, which is under a pixel
+        // tall. Such a bar is drawn 2px tall, so that it is seen; hovering it gives its number of runs.
+        const bh = Math.max(n / tallest * (PH - 8), 2), bw = Math.min(step * .9, 56);
+        h += `<rect x="${left + (k + .5) * step - bw / 2}" y="${base - bh}" width="${bw}" height="${bh}" fill="#000">` +
+          `<title>${esc(l.label)}: ${n} of ${l.replicates} replicate${l.replicates === 1 ? "" : "s"} gave ${c} ${counted(m, c)}</title></rect>`;
+      });
+      y = base + GAP;
+    }
+    // Where not every bar has room for its number, the most frequent number of each panel is named before
+    // any other (the last panel's first), and a number that would run into it is left out.
+    const named = new Set(placesToName(cats.length, every, [...levels].reverse().map(l => cats.indexOf(l.mode))));
+    cats.forEach((c, k) => {
+      if (named.has(k)) h += `<text class="axis" x="${left + (k + .5) * step}" y="${y + 2}" text-anchor="middle">${c}</text>`;
+    });
+    h += `<text x="${left + plotW / 2}" y="${y + 20}" text-anchor="middle">Number of ${counted(m, 2)}</text>`;
+    const mid = (top0 + y - GAP) / 2, of = runs.size === 1 ? `(out of ${[...runs][0]})` : "";
+    // On a line of its own where the panels are too few for the whole label to fit beside them.
+    h += `<text transform="rotate(-90 16 ${mid})" x="16" y="${mid}" text-anchor="middle">` +
+      (of && levels.length < 3 ? `<tspan x="16">Number of replicate runs</tspan><tspan x="16" dy="15">${of}</tspan>`
+        : "Number of replicate runs" + (of && " " + of)) + `</text>`;
+    y += 52;
+  }
+  return `<svg width="${W}" height="${y}">${h}</svg>`;
+}
 
 function domainOf(eco) {
   const rows = ROWS.filter(r => r.eco === eco);
@@ -438,16 +550,17 @@ function animateTo(to) {
 function route() {
   const hash = location.hash.slice(1), eco = /^E([0-9]+)$/.exec(hash), n = eco && +eco[1];
   const known = eco && ROWS.some(r => r.eco === n);
-  const next = known ? n : hash === "all" ? "all" : "overview";
+  const next = known ? n : hash === "all" ? "all" : hash === "rarefaction" && RARE.length ? "rarefaction" : "overview";
   const was = view;
   view = next;
-  document.getElementById("to-overview").toggleAttribute("aria-current", false);
-  document.getElementById("to-all").toggleAttribute("aria-current", false);
+  for (const id of ["to-overview", "to-all", "to-rarefaction"]) document.getElementById(id).toggleAttribute("aria-current", false);
   if (next === "overview") document.getElementById("to-overview").setAttribute("aria-current", "page");
   if (next === "all") document.getElementById("to-all").setAttribute("aria-current", "page");
+  if (next === "rarefaction") document.getElementById("to-rarefaction").setAttribute("aria-current", "page");
   document.getElementById("where").textContent = known ? `Zoomed to ecotype E${n}` : "";
   clearTimeout(frame);
   if (next === "overview") { current = null; draw(); box.scrollTop = 0; return showHelp(); }
+  if (next === "rarefaction") { current = null; pinned = null; draw(); box.scrollTop = 0; return showRarefaction(); }
   if (was === "overview" || was === null) current = allDomain();
   if (next === "all") animateTo(allDomain()); else animateTo(domainOf(n));
   box.scrollTop = 0;
@@ -460,13 +573,47 @@ function showHelp() {
   panel.innerHTML = `<p class="muted">Click an ecotype to zoom in and see every strain.</p>
     <p class="muted">Hover or click a strain for its ecotype, clones, metadata and source papers. Click keeps the selection.</p>`;
 }
+function showRarefaction() {
+  // The opening paragraph is put together for the run that is shown: the whole core genome is named only where
+  // it has a panel, a replicate is said to be a draw of genes only where gene numbers were drawn, and the runs
+  // of the whole core genome, which are no draw, are explained where Ecotype Simulation has more than one.
+  const ecosim = RARE.find(m => m.method === "ecosim"), shown = DATA.n_ecotypes;
+  let h = `<h2>Rarefaction</h2><p>Each panel is one number of core genes` +
+    (RARE.some(m => m.levels.some(l => isWhole(l) && l.replicates)) ? `, the whole core genome last` : ``) +
+    `. A bar is as tall as the number of replicate runs that gave that number of ecotypes` +
+    (RARE.some(m => m.method !== "ecosim") ? ` (of clusters, for a method that finds clusters)` : ``) + `.` +
+    (RARE.some(m => m.levels.some(l => !isWhole(l) && runsOf(l)))
+      ? ` A replicate of a gene number is that many core genes, drawn at random without replacement.` : ``) +
+    (ecosim && ecosim.levels.some(l => isWhole(l) && runsOf(l) > 1)
+      ? ` The runs of the whole core genome all have the same input, so their spread is Ecotype Simulation's own ` +
+        `(it draws random numbers).` : ``) + `</p>`;
+  for (const m of RARE) {
+    // A gene number of which no replicate gave a result has no panel: here it is said that it was run.
+    const levels = m.levels.filter(runsOf);
+    if (!levels.length) continue;
+    h += `<p><b>${esc(m.name)}</b></p><p>` + levels.map(l => `${esc(l.label)}: ` + (l.mode === null
+      ? `no result from ${l.without_result} replicate run${l.without_result === 1 ? "" : "s"}`
+      // A single run has no most frequent number: it has the one it gave.
+      : (l.replicates === 1 ? `${l.mode} (one run)` : `most often ${l.mode} (${l.counts[l.mode]} of ${l.replicates})`) +
+        (l.without_result ? `, ${l.without_result} without a result` : ""))).join("<br>") + `</p>`;
+    // Under each method's list, what a replicate is for it.
+    if (m !== ecosim) { h += `<p class="muted">${otherMethod(m)}</p>`; continue; }
+    if (HOW_RUN[m.fit]) h += `<p class="muted">${HOW_RUN[m.fit]}</p>`;
+    if (m.chosen)
+      h += `<p class="muted">The demarcation under Ecotypes and All strains (${shown} ecotype${shown === 1 ? "" : "s"}) is that ` +
+        `of one replicate, picked at random among the replicates of the largest gene number that gave its most ` +
+        `frequent number of ecotypes.</p>`;
+  }
+  h += `<p class="muted">Hover a bar for its numbers.</p>`;
+  panel.innerHTML = h;
+}
 function showEcotype(eco) {
   if (pinned !== null && TIPS[pinned].ecotype === eco) return show(pinned);
   pinned = null;
   const rows = ROWS.filter(r => r.eco === eco), r = rows[0];
   let h = `<h2>Ecotype ${eco}</h2><p>${genomesText(r)}` + (r.sh ? ` &middot; clade support ${esc(r.sh)}` : "") +
     (r.split ? ` &middot; not a single clade in this tree` : "") + `</p>`;
-  if (r.support) h += `<p>Recovered exactly in: ` + r.support.map((v, c) => `${pct(v)} of ${GENES[c]}-gene subsets`).join(", ") + `.</p>`;
+  if (r.support) h += `<p>Recovered exactly in: ` + r.support.map((v, c) => `${pct(v)} of ${sharedOf(GENES[c])}`).join(", ") + `.</p>`;
   panel.innerHTML = h + `<p class="muted">Hover or click a strain for its clones, metadata and source papers.</p>`;
 }
 function show(i) {

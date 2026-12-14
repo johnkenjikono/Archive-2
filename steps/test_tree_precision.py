@@ -16,6 +16,7 @@ from Bio.SeqIO.FastaIO import SimpleFastaParser
 import pipeline
 from pipeline import run_tree_pipeline
 from steps.run_trees import tree_precision
+from steps.test_rarefaction_counts import fake_ecosim, write_manifest
 
 SEQS = {"outgroup": "TTTTTTTTTT", "a": "ACGTACGTAC", "b": "AAGTACGTAC", "c": "ACCTACGTAC"}
 ALIGNMENT = "".join(f">{name}\n{seq}\n" for name, seq in SEQS.items())
@@ -179,15 +180,20 @@ class TreePrecisionTest(unittest.TestCase):
             self.run_steps(6, 7, shared_tree=False, mptp=True)
         self.assertEqual(draw.stat().st_mtime_ns, built)
 
-    def test_step_8_says_when_the_tree_it_runs_on_is_single_precision(self):
-        # A finished run from before this option: its results, its rooted tree and the builder's own tree.
+    def finished_single_precision_run(self):
+        """A finished run from before this option: its rooted tree, the builder's own tree and the rarefaction
+        inputs it kept, which were then a FASTA per replicate and the list of each replicate's genes."""
         self.rooted.parent.mkdir()
         self.rooted.write_text("(outgroup:1,(a:0.1,(b:0.1,c:0.1):0.1):0.1);\n")
         self.out.mkdir()
         (self.out / "full_core_tree_support.nwk").write_text("(outgroup:0.04637,a:0.00048,b:0.00048,c:0.00048);\n")
+        write_manifest(self.out / "rarefaction_genes.csv", {1: [4]}, whole=(2, 10))
         fastas = self.base / "rarefaction_fastas_core_gene_alignment"
         fastas.mkdir()
         (fastas / "full_core_genome.fasta").write_text(ALIGNMENT)
+
+    def test_step_8_says_when_the_tree_it_runs_on_is_single_precision(self):
+        self.finished_single_precision_run()
         errors = io.StringIO()
         with mock.patch.object(pipeline, "ECOSIM_JAR", str(self.base / "no_such.jar")), \
                 self.assertRaises(SystemExit):  # no jar: step 8 stops there, after it has said what the tree is
@@ -199,6 +205,19 @@ class TreePrecisionTest(unittest.TestCase):
                 self.assertRaises(SystemExit):
             self.run_steps(8, 8, errors=quiet, double_precision=False)
         self.assertEqual(quiet.getvalue(), "")
+
+    def test_step_8_runs_ecosim_on_the_single_precision_tree_all_the_same(self):
+        # Steps 6 and 7 refuse a tree of the other precision. Step 8 builds none: it says what the tree is
+        # and goes on, here with EcoSim stood in for.
+        self.finished_single_precision_run()
+        jar = self.base / "ecosim.jar"  # step 8 looks for the jar first; not the machine's, which may have none
+        jar.write_text("")
+        errors = io.StringIO()
+        with mock.patch.object(pipeline, "ECOSIM_JAR", str(jar)), fake_ecosim() as ecosim:
+            self.run_steps(8, 8, errors=errors)
+        self.assertIn("single precision", errors.getvalue())
+        self.assertEqual([tree for _, tree in ecosim.prepared], [self.rooted])
+        self.assertTrue((self.out / "full_core_genome_results.xml").exists())
 
 
 class RunRecordTest(unittest.TestCase):
