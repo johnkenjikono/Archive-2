@@ -10,6 +10,7 @@ from unittest import mock
 
 from ui import (
     DEFAULT_KEEP,
+    LAST_STEP,
     PIPELINE_PY,
     REPO_ROOT,
     PipelineRunner,
@@ -39,6 +40,8 @@ from ui import (
     parse_step_label,
     step_from_line,
     step_label,
+    step_took_line,
+    save_step_time,
 )
 
 
@@ -81,6 +84,22 @@ class StepStatusTests(unittest.TestCase):
 
     def test_format_elapsed(self):
         self.assertEqual(format_elapsed(3725.9), "1:02:05")
+
+    def test_step_took_line_is_plain_log_text(self):
+        self.assertEqual(step_took_line(3, 250.4), "Step 3 · Core genes (Panaroo) took 0:04:10")
+        for step in range(1, LAST_STEP + 1):
+            line = step_took_line(step, 5)
+            self.assertIsNone(step_from_line(line))
+            self.assertIsNone(line_kind(line))
+
+    def test_save_step_time_appends_dated_lines(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "Species"  # not there yet when a run fails early
+            save_step_time(root, step_took_line(1, 5))
+            save_step_time(root, step_took_line(2, 65))
+            lines = (root / "step_times.txt").read_text().splitlines()
+        self.assertEqual(len(lines), 2)
+        self.assertRegex(lines[1], r"^\d{4}-\d\d-\d\d \d\d:\d\d  Step 2 · Annotate \(Bakta\) took 0:01:05$")
 
     def test_failed_status(self):
         self.assertEqual(failed_status(FormValues(mode="species", species="X"), "Step 2 of 10 · Annotate (Bakta)"),

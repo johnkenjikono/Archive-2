@@ -162,6 +162,56 @@ class InteractiveTreeDataTest(unittest.TestCase):
         title = tree_data(self.folder)["title"]
         self.assertEqual(title, "Listeria monocytogenes · 8 genomes · 4 ecotypes (full core genome)")
 
+    def test_subtitle_gives_pangenome_and_core_gene_counts_when_the_panaroo_table_was_kept(self):
+        write_run(self.folder)
+        before = write_interactive_tree(self.folder).read_text()
+        self.assertNotIn("Pangenome", before)  # no pangenome/ folder: an older run, or --input-fasta
+        (self.folder.parent / "pangenome").mkdir()
+        # 20 genomes, so the core (>= 95%) is 19 or more of them: g1 in all, g2 in 19, g3 in 18.
+        names = [f"s{i}" for i in range(19)] + ["outgroup"]
+        (self.folder.parent / "pangenome" / "gene_presence_absence.Rtab").write_text(
+            "\t".join(["Gene"] + names) + "\n" + "".join(
+                "\t".join([gene] + ["1"] * present + ["0"] * (20 - present)) + "\n"
+                for gene, present in [("g1", 20), ("g2", 19), ("g3", 18)]))
+        counts = "Pangenome: 3 genes · core: 2 genes (in ≥ 95% of 20 genomes, outgroup included)"
+        self.assertEqual(tree_data(self.folder)["subtitle"], "Rooted with outgroup; outgroup branch not drawn · " + counts)
+        page = write_interactive_tree(self.folder).read_text()
+        self.assertIn(counts + "</p>", page)
+        self.assertEqual(page.replace(" · " + counts, ""), before)
+
+    def test_no_other_method_means_only_the_two_ecosim_views(self):
+        write_run(self.folder)
+        self.assertEqual(tree_data(self.folder)["methods"], [])
+        self.assertEqual(re.findall(r'<a [^>]*href="(#[^"]*)"', write_interactive_tree(self.folder).read_text()),
+                         ["#", "#all"])
+
+    def test_each_other_method_gets_a_tab_of_the_same_tree_colored_by_its_clusters(self):
+        # gmyc lists every genome (a's clones too); treecluster names only the clone a2, and leaves e out.
+        write_run(self.folder)
+        header = "file,gene_count,trial,ecotype,ecotype_size,taxon,representative\n"
+        (self.folder / "gmyc_membership.csv").write_text(header + "".join(
+            f"gmyc,,,{c},0,{t},{t}\n" for t, c in [("a", 1), ("a2", 1), ("a3", 1), ("b", 1), ("c", 2), ("d", 2),
+                                                    ("c2", 3), ("e", 3)]))
+        (self.folder.parent / "delimitation").mkdir()
+        (self.folder.parent / "delimitation" / "treecluster_t0.01_membership.csv").write_text(
+            header + "treecluster_t0.01,,,7,2,a2,a\ntreecluster_t0.01,,,7,2,b,b\n")
+        page = write_interactive_tree(self.folder).read_text()
+        self.assertIn('<a href="#m-treecluster-t0-01">treecluster_t0.01 (1)</a><a href="#m-gmyc">gmyc (3)</a>', page)
+        cut, gmyc = tree_data(self.folder)["methods"]
+        self.assertEqual((gmyc["name"], gmyc["slug"], gmyc["clusters"]), ("gmyc", "m-gmyc", 3))
+        self.assertEqual(gmyc["of_tip"], ["1", "1", "2", "2", "3", "3"])  # tips: a b c d c2 e
+        self.assertEqual([(r["cluster"], r["first"], r["last"], r["genomes"]) for r in gmyc["rows"]],
+                         [("1", 0, 1, 4), ("2", 2, 3, 2), ("3", 4, 5, 2)])
+        self.assertEqual(cut["of_tip"], ["7", "7", None, None, None, None])
+        nodes = tree_data(self.folder)["nodes"]
+        self.assertEqual(len(gmyc["c"]), len(nodes))
+        tip_color = {n["t"]: gmyc["c"][i] for i, n in enumerate(nodes) if n["t"] >= 0}
+        self.assertEqual(tip_color[0], tip_color[1])
+        self.assertEqual(gmyc["c"][nodes[[n["t"] for n in nodes].index(0)]["p"]], tip_color[0])  # (a,b): one cluster
+        self.assertNotEqual(tip_color[0], tip_color[2])
+        self.assertEqual(gmyc["c"][0], "#555555")  # the root spans clusters
+        self.assertEqual({r["color"] for r in cut["rows"][1:]}, {"#8c8c8c"})  # not assigned: the neutral gray
+
 
 if __name__ == "__main__":
     unittest.main()

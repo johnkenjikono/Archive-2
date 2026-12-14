@@ -75,6 +75,18 @@ def format_elapsed(seconds: float) -> str:
     return f"{s // 3600}:{s % 3600 // 60:02d}:{s % 60:02d}"
 
 
+def step_took_line(step: int, seconds: float) -> str:
+    """Log line recording how long a finished step ran."""
+    return f"Step {step} · {STEP_NAMES[step]} took {format_elapsed(seconds)}"
+
+
+def save_step_time(root: Path, line: str) -> None:
+    """Append a finished step's time to step_times.txt in the results folder, dated, to check later."""
+    root.mkdir(parents=True, exist_ok=True)
+    with open(root / "step_times.txt", "a") as f:
+        f.write(f"{time.strftime('%Y-%m-%d %H:%M')}  {line}\n")
+
+
 # Only Bakta (genomes) and EcoSim (replicates) announce a total and print one line per item;
 # other steps get an indeterminate bar. Matches print()s in pipeline.py and steps/run_ecosim.py.
 _PROGRESS_TOTAL = re.compile(r"Found (\d+) FASTA file(?:s to process|\(s\) in)")
@@ -477,7 +489,7 @@ def main() -> None:
             self._form_widgets: list[tk.Widget] = []
             self._pending_values = FormValues(mode="species")
             self._pending_fill_csv: Path | None = None
-            self._started_at = 0.0
+            self._started_at = self._step_started_at = 0.0
             self._step_text = ""
             self._step = 0
             self._total = self._done = 0  # items in the current step, when it reports a count
@@ -779,10 +791,18 @@ def main() -> None:
             self.tree_btn.configure(state="disabled")
             self._set_form_enabled(False)
 
+        def _log_step_time(self) -> None:
+            if self._step:
+                line = step_took_line(self._step, time.time() - self._step_started_at)
+                self._log(line)
+                save_step_time(results_dir(self._pending_values), line)
+
         def _track_progress(self, line: str) -> None:
             step = step_from_line(line)
             if step and step != self._step:
+                self._log_step_time()
                 self._step, self._total = step, 0
+                self._step_started_at = time.time()
                 self._step_text = f"Step {step} of {LAST_STEP} · {STEP_NAMES[step]}"
             total = progress_total(line)
             if total:
@@ -791,18 +811,21 @@ def main() -> None:
                 self._done = min(self._done + 1, self._total)
 
         def _show_progress(self) -> None:
-            elapsed = format_elapsed(time.time() - self._started_at)
+            now = time.time()
+            elapsed = f"{format_elapsed(now - self._started_at)} elapsed"
+            if self._step:
+                elapsed = f"{format_elapsed(now - self._step_started_at)} in step  ·  {format_elapsed(now - self._started_at)} total"
             if self._total:
                 if str(self.progress.cget("mode")) != "determinate":
                     self.progress.stop()
                     self.progress.configure(mode="determinate")
                 self.progress.configure(maximum=self._total, value=self._done)
-                self.status_var.set(f"{self._step_text} · {self._done}/{self._total}  ·  {elapsed} elapsed")
+                self.status_var.set(f"{self._step_text} · {self._done}/{self._total}  ·  {elapsed}")
             else:
                 if str(self.progress.cget("mode")) != "indeterminate":
                     self.progress.configure(mode="indeterminate")
                     self.progress.start(15)
-                self.status_var.set(f"{self._step_text}  ·  {elapsed} elapsed")
+                self.status_var.set(f"{self._step_text}  ·  {elapsed}")
 
         def _finish(self, status: str, success: bool = False) -> None:
             self.progress.stop()
@@ -921,6 +944,7 @@ def main() -> None:
             self.after(100, self._drain_events)
 
         def _on_done(self, code: int) -> None:
+            self._log_step_time()
             self._set_form_enabled(True)
             fill_csv, self._pending_fill_csv = self._pending_fill_csv, None
             if fill_csv is not None:

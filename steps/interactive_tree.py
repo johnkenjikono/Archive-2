@@ -4,7 +4,9 @@ Interactive ecotype tree: one self-contained HTML file, no server or internet ne
 Opens on the full core genome EcoSim tree (or the replicate with the most genes) with
 each ecotype collapsed to a wedge, next to how often rarefaction subsets recover it.
 Clicking an ecotype zooms into it with every strain drawn and named; "All strains"
-shows the whole tree expanded. Hovering or clicking a strain shows its ecotype, the
+shows the whole tree expanded, and every other delimitation method the run wrote a membership
+for (TreeCluster, mPTP, fastbaps, PopPUNK, PopCOGenT, GMYC, MED) gets a tab with that same tree
+colored by its clusters, to compare the partitions. Hovering or clicking a strain shows its ecotype, the
 clones collapsed into it, and whatever metadata earlier steps saved next to the XML:
   genome_metadata.csv  host / niche / country / year      (--niche)
   genome_sources.csv   BioProject, submitter, PubMed ids (--papers)
@@ -26,9 +28,13 @@ from Bio import Phylo
 try:
     from steps.parsing import parse_ecosim_xml, load_clone_map, FULL_CORE_XML
     from steps.visualize_ecotypes import _ecotype_colors, SINGLETON_COLOR
+    from steps.delimitation import find_memberships
 except ImportError:  # run as a script: python steps/interactive_tree.py
     from parsing import parse_ecosim_xml, load_clone_map, FULL_CORE_XML
     from visualize_ecotypes import _ecotype_colors, SINGLETON_COLOR
+    import sys
+    sys.path.append(str(Path(__file__).resolve().parent.parent))  # delimitation.py imports steps.parsing
+    from steps.delimitation import find_memberships
 
 BRANCH_COLOR = "#555555"
 
@@ -52,6 +58,24 @@ def _rows(path, key):
 def _run_parameters(folder):
     path = folder.parent / "run_parameters.json"
     return json.loads(path.read_text()) if path.exists() else {}
+
+
+def _pangenome_counts(folder, threshold=0.95):
+    """Pangenome and core gene counts from the kept Panaroo table, as one line of text; "" when it is not there.
+
+    The core is Panaroo's own, the one the alignment was built from: genes in >= threshold (Panaroo's default
+    --core_threshold) of all genomes, the outgroup included. pipeline.write_core_gene_counts applies the same
+    rule to the ingroup alone.
+    """
+    rtab = folder.parent / "pangenome" / "gene_presence_absence.Rtab"
+    if not rtab.exists():
+        return ""
+    with open(rtab) as f:
+        rows = list(csv.reader(f, delimiter="\t"))
+    genomes = rows[0][1:]
+    core = sum(sum(v != "0" for v in r[1:]) >= threshold * len(genomes) for r in rows[1:])
+    return (f"Pangenome: {len(rows) - 1:,} genes · core: {core:,} genes (in ≥ {threshold:.0%} of {len(genomes)} "
+            f"genomes{', outgroup included' if 'outgroup' in genomes else ''})")
 
 
 def write_interactive_tree(ecosim_out_dir, out_html=None):
@@ -169,6 +193,34 @@ def write_interactive_tree(ecosim_out_dir, out_html=None):
             } for g in genomes],
         })
 
+    # One tab per other delimitation method: the "All strains" tree, colored by that method's clusters.
+    methods = []
+    for method, path in find_memberships(folder.parent, folder).items():
+        with open(path, newline="") as f:
+            cluster_of = {row["taxon"]: row["ecotype"] for row in csv.DictReader(f)}
+        # A tip takes its own cluster; one the file does not list by name takes its first listed clone's.
+        of_tip = [next((cluster_of[g] for g in [tip.name, *clones.get(tip.name, [])] if g in cluster_of), None)
+                  for tip in tips]
+        members = {}
+        for i, cluster in enumerate(of_tip):
+            if cluster is not None:
+                members.setdefault(cluster, []).append(i)
+        shades = _ecotype_colors({"ecotypes": [{"number": c, "members": m} for c, m in members.items()]})
+        colors = {}
+        for clade in tree.find_clades(order="postorder"):
+            below = {colors[c] for c in clade.clades} or {shades.get(of_tip[tip_index[clade]], BRANCH_COLOR)}
+            colors[clade] = below.pop() if len(below) == 1 else BRANCH_COLOR
+        runs = []  # the strip beside the tree: one piece per run of neighbouring tips in one cluster
+        for i, cluster in enumerate(of_tip):
+            if cluster is not None and runs and runs[-1]["cluster"] == cluster:
+                runs[-1]["last"] = i
+            else:
+                runs.append({"cluster": cluster, "color": shades.get(cluster, SINGLETON_COLOR), "first": i, "last": i,
+                             "genomes": genomes_of(tips[j].name for j in members.get(cluster, []))})
+        methods.append({"name": method, "slug": "m-" + re.sub(r"[^A-Za-z0-9]+", "-", method), "clusters": len(members),
+                        "of_tip": of_tip, "c": [colors[clade] for clade in index_of], "rows": runs})
+    tabs = "".join(f'<a href="#{m["slug"]}">{html.escape(m["name"])} ({m["clusters"]})</a>' for m in methods)
+
     species = params.get("species") or folder.parent.name.replace("_", " ")
     source = "full core genome" if xml_path.name == FULL_CORE_XML else result["file"]
     n_genomes = genomes_of(t.name for t in tips)
@@ -179,11 +231,13 @@ def write_interactive_tree(ecosim_out_dir, out_html=None):
     # names the downloaded genome.
     root_name = params.get("outgroup") if outgroup == "outgroup" else outgroup
     subtitle = f"Rooted with outgroup{f' {root_name}' if root_name else ''}; outgroup branch not drawn" if outgroup else ""
+    subtitle = " · ".join(filter(None, [subtitle, _pangenome_counts(folder)]))
     data = {"title": title, "subtitle": subtitle, "gene_counts": gene_counts, "has_lengths": has_lengths,
-            "nodes": nodes, "rows": rows, "tips": tip_info}
+            "nodes": nodes, "rows": rows, "tips": tip_info, "methods": methods}
     page = (_TEMPLATE
             .replace("__TITLE__", html.escape(title))
             .replace("__SUBTITLE__", html.escape(subtitle))
+            .replace("__TABS__", tabs)
             .replace("__DATA__", json.dumps(data, ensure_ascii=False).replace("<", "\\u003c")))
     out_html.parent.mkdir(parents=True, exist_ok=True)
     out_html.write_text(page)
@@ -225,13 +279,13 @@ svg text{font-size:11px;fill:#444}
 </style></head><body>
 <div id="main">
 <header><h1>__TITLE__</h1><p id="subtitle">__SUBTITLE__</p>
-<nav><a id="to-overview" href="#">Ecotypes</a><a id="to-all" href="#all">All strains</a><span id="where"></span></nav></header>
+<nav><a id="to-overview" href="#">Ecotypes</a><a id="to-all" href="#all">All strains</a>__TABS__<span id="where"></span></nav></header>
 <div id="tree"></div>
 </div>
 <div id="panel"></div>
 <script>
 const DATA = __DATA__;
-const {nodes: NODES, rows: ROWS, tips: TIPS, gene_counts: GENES} = DATA;
+const {nodes: NODES, rows: ROWS, tips: TIPS, gene_counts: GENES, methods: METHODS} = DATA;
 const box = document.getElementById("tree"), panel = document.getElementById("panel");
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const kids = NODES.map(() => []);
@@ -241,6 +295,7 @@ const CLONES = TIPS.map(t => t.genomes.length - 1), MAX_CLONES = Math.max(0, ...
 const CELL = 38, HEAT_W = GENES.length ? GENES.length * CELL + 8 : 0;
 const NAMES_W = 230, MIN_NAME_ROW = 11, DETAIL_TOP = 52, DETAIL_BOTTOM = 46;
 let pinned = null, view = null, current = null, frame = null;
+let method = null;  // the delimitation method whose tab is open: the "all" view, colored by its clusters
 
 // One hue, light to dark: 0% is still a visible cell, so "never recovered" differs from "no data".
 function heat(v) {
@@ -340,8 +395,9 @@ function detail(d) {
   let branches = "", names = "", bands = "", tracks = "";
   NODES.forEach((n, i) => {
     const x = px(n.x), y = py(ny[i]);
-    if (n.p >= 0) branches += `<path class="b" d="M${px(NODES[n.p].x)},${y}H${x}" stroke="${n.c}"/>`;
-    if (kids[i].length) branches += `<path class="b" d="M${x},${py(ny[kids[i][0]])}V${py(ny[kids[i][kids[i].length - 1]])}" stroke="${n.c}"/>`;
+    const stroke = method ? method.c[i] : n.c;
+    if (n.p >= 0) branches += `<path class="b" d="M${px(NODES[n.p].x)},${y}H${x}" stroke="${stroke}"/>`;
+    if (kids[i].length) branches += `<path class="b" d="M${x},${py(ny[kids[i][0]])}V${py(ny[kids[i][kids[i].length - 1]])}" stroke="${stroke}"/>`;
     if (n.t < 0) return;
     const t = TIPS[n.t], c = CLONES[n.t];
     if (py(n.t) < top - row || py(n.t) > H - bottom + row) return;
@@ -354,9 +410,13 @@ function detail(d) {
   // Labels sit beside their strip, pushed apart where small ecotypes would overlap, with a leader line.
   let lastY = -Infinity;
   const labels = [];
-  ROWS.forEach((r, ri) => {
+  (method ? method.rows : ROWS).forEach((r, ri) => {
     const a = py(r.first - .5), b = py(r.last + .5);
     if (b <= top || a >= H - bottom) return;
+    if (method && r.first === r.last) {  // one tip: a strip piece without a label, as a method can have hundreds
+      tracks += `<rect x="${stripX}" y="${a + .5}" width="${STRIP}" height="${Math.max(b - a - 1, 1)}" fill="${r.color}"/>`;
+      return;
+    }
     const mid = (Math.max(a, top) + Math.min(b, H - bottom)) / 2;  // of the part in view
     const ly = Math.max(mid, lastY + 15);
     lastY = ly;
@@ -368,22 +428,22 @@ function detail(d) {
   }
   labels.forEach(({r, a, b, mid, ly}) => {
     const faded = d.focus && (r.first < d.focus[0] || r.last > d.focus[1]);
-    tracks += `<g data-z="${target(r)}" tabindex="0" role="link" aria-label="Zoom to ${esc(rowLabel(r))}: ${genomesText(r)}"${faded ? ' class="dim"' : ""}>` +
+    tracks += (method ? `<g>` : `<g data-z="${target(r)}" tabindex="0" role="link" aria-label="Zoom to ${esc(rowLabel(r))}: ${genomesText(r)}"${faded ? ' class="dim"' : ""}>`) +
       `<rect x="${stripX}" y="${a + .5}" width="${STRIP}" height="${Math.max(b - a - 1, 1)}" fill="${r.color}"/>` +
       `<path d="M${stripX + STRIP + 1},${mid}L${labelX - 3},${ly - 4}" stroke="#999" stroke-width=".7"/>` +
-      `<text class="lab" x="${labelX}" y="${ly}">${esc(rowLabel(r))}</text>` +
+      `<text class="lab" x="${labelX}" y="${ly}">${esc(method ? r.cluster : rowLabel(r))}</text>` +
       `<text x="${labelX + 32}" y="${ly}">${r.genomes} genome${r.genomes === 1 ? "" : "s"}</text>`;
     (r.support || []).forEach((v, c) => {
       tracks += `<rect x="${heatX + 4 + c * CELL + 1}" y="${a + .5}" width="${CELL - 2}" height="${Math.max(b - a - 1, 1)}" fill="${heat(v)}"><title>${esc(rowLabel(r))}: recovered in ${pct(v)} of ${GENES[c]}-gene subsets</title></rect>`;
     });
     tracks += `</g>`;
   });
-  let chrome = heatHeader(heatX, top - 4);
+  let chrome = method ? "" : heatHeader(heatX, top - 4);  // rarefaction recovery is EcoSim's ecotypes' only
   if (MAX_CLONES) chrome += `<text x="${cloneX + cloneW / 2 - 3}" y="${top - 21}" text-anchor="middle">Clones collapsed</text>` +
     `<text x="${cloneX + cloneW / 2 - 3}" y="${top - 7}" text-anchor="middle">into each tip</text>` +
     `<text class="axis" x="${cloneX}" y="${H - bottom + 18}" text-anchor="middle">0</text>` +
     `<text class="axis" x="${cloneX + cloneW - 6}" y="${H - bottom + 18}" text-anchor="middle">${MAX_CLONES}</text>`;
-  if (GENES.length) {
+  if (GENES.length && !method) {
     const lx = heatX + 4, lw = GENES.length * CELL;
     for (let k = 0; k < lw; k += 2) chrome += `<rect x="${lx + k}" y="${H - bottom + 8}" width="2.5" height="8" fill="${heat(k / lw)}"/>`;
     [0, .5, 1].forEach(v => chrome += `<text class="axis" x="${lx + v * lw}" y="${H - bottom + 28}" text-anchor="middle">${pct(v)}</text>`);
@@ -438,14 +498,19 @@ function animateTo(to) {
 function route() {
   const hash = location.hash.slice(1), eco = /^E([0-9]+)$/.exec(hash), n = eco && +eco[1];
   const known = eco && ROWS.some(r => r.eco === n);
-  const next = known ? n : hash === "all" ? "all" : "overview";
+  method = METHODS.find(m => m.slug === hash) || null;
+  const next = known ? n : hash === "all" || method ? "all" : "overview";
   const was = view;
   view = next;
   document.getElementById("to-overview").toggleAttribute("aria-current", false);
   document.getElementById("to-all").toggleAttribute("aria-current", false);
   if (next === "overview") document.getElementById("to-overview").setAttribute("aria-current", "page");
-  if (next === "all") document.getElementById("to-all").setAttribute("aria-current", "page");
-  document.getElementById("where").textContent = known ? `Zoomed to ecotype E${n}` : "";
+  if (next === "all" && !method) document.getElementById("to-all").setAttribute("aria-current", "page");
+  for (const a of document.querySelectorAll('nav a[href^="#m-"]')) {
+    if (method && a.hash === "#" + method.slug) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
+  }
+  document.getElementById("where").textContent = known ? `Zoomed to ecotype E${n}` :
+    method ? `Colored by ${method.name}: ${method.clusters} cluster${method.clusters === 1 ? "" : "s"}` : "";
   clearTimeout(frame);
   if (next === "overview") { current = null; draw(); box.scrollTop = 0; return showHelp(); }
   if (was === "overview" || was === null) current = allDomain();
@@ -474,6 +539,8 @@ function show(i) {
   let h = `<h2>${esc(t.name)}</h2>`;
   if (t.ecotype) h += `<p><b>Ecotype ${t.ecotype}</b> &middot; ${t.ecotype_size} unique sequence(s)` +
     (t.support ? ` &middot; clade support ${esc(t.support)}` : "") + `</p>`;
+  if (METHODS.length) h += `<p>` + METHODS.map(m => `${esc(m.name)}: ` +
+    (m.of_tip[i] === null ? "not assigned" : `cluster ${esc(m.of_tip[i])}`)).join("<br>") + `</p>`;
   h += `<p class="muted">${t.genomes.length} genome(s) in this tip</p>`;
   for (const g of t.genomes) {
     h += `<div class="genome"><b><a href="https://www.ncbi.nlm.nih.gov/datasets/genome/${esc(g.accession)}/" target="_blank">${esc(g.accession)}</a></b>`;
