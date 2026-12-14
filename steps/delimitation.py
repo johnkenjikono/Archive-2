@@ -18,6 +18,9 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import numpy as np
+
+from steps.med import read_variable_columns
 from steps.parsing import load_clone_map
 
 OUTGROUP_STEM = "outgroup"  # download_outgroup.py saves the outgroup genome as outgroup.fna
@@ -34,6 +37,37 @@ suppressMessages(library(fastbaps))
 sparse <- optimise_prior(import_fasta_sparse_nt(args[1]), type = "optimise.symmetric")
 part <- best_baps_partition(sparse, fast_baps(sparse))
 write.csv(data.frame(genome = colnames(sparse$snp.matrix), cluster = part), args[2], row.names = FALSE, quote = FALSE)
+"""
+
+# The rarefaction: one R session for every replicate. The variable sites of the alignment are read once, and
+# a replicate is the sites inside its genes. Arguments: a FASTA of the alignment's variable columns; a file
+# with a line per replicate ("all", or "first-last;first-last;..." in that FASTA's columns, counted from 1
+# and inclusive; an empty line: no variable column); the CSV to write. fastbaps cannot be run on one site.
+FASTBAPS_RAREFACTION_R = """
+args <- commandArgs(trailingOnly = TRUE)
+suppressMessages(library(fastbaps))
+whole <- import_fasta_sparse_nt(args[1])
+sites <- as.integer(rownames(whole$snp.matrix))
+clusters <- function(rows) {
+  if (length(rows) == 0) return(1)
+  part <- whole
+  part$snp.matrix <- whole$snp.matrix[rows, , drop = FALSE]
+  part$consensus <- whole$consensus[rows]
+  part$prior <- whole$prior[, rows, drop = FALSE]
+  tryCatch({
+    part <- suppressWarnings(optimise_prior(part, type = "optimise.symmetric"))
+    length(unique(best_baps_partition(part, fast_baps(part))))
+  }, error = function(e) NA)
+}
+counts <- vapply(readLines(args[2]), function(line) {
+  if (line == "all") return(clusters(seq_along(sites)))
+  if (line == "") return(clusters(integer(0)))
+  bounds <- matrix(as.integer(unlist(strsplit(unlist(strsplit(line, ";")), "-"))), ncol = 2, byrow = TRUE)
+  inside <- rep(FALSE, length(sites))
+  for (k in seq_len(nrow(bounds))) inside <- inside | (sites >= bounds[k, 1] & sites <= bounds[k, 2])
+  clusters(which(inside))
+}, numeric(1), USE.NAMES = FALSE)
+write.csv(data.frame(replicate = seq_along(counts), clusters = counts), args[3], row.names = FALSE, quote = FALSE)
 """
 
 
@@ -92,7 +126,7 @@ def _family(method):
 
 def find_memberships(base_dir, ecosim_out_dir, families=None):
     """{method: membership csv} for every delimitation besides EcoSim that a run wrote: delimitation/,
-    GMYC's (in the EcoSim folder) and MED's (med_output_<species>/). families: only these methods
+    GMYC's (in the EcoSim folder) and MED's (med_output_<alignment>/). families: only these methods
     ("treecluster", "fastbaps", "gmyc", ...), e.g. the ones this run asked for, so files an earlier run
     left in the folder are not tested again."""
     base_dir, ecosim_out_dir = Path(base_dir), Path(ecosim_out_dir)
@@ -181,6 +215,62 @@ def run_fastbaps(fasta, out_dir, outgroup=None, clone_map=None):
     with open(out, newline="") as f:
         cluster_of = {r["genome"]: r["cluster"] for r in csv.DictReader(f)}
     return write_membership(membership, "fastbaps", cluster_of, clone_map, outgroup)
+
+
+def fastbaps_rarefaction(fasta, column_ranges, out_dir, outgroup=None):
+    """fastbaps's number of clusters on parts of an alignment, one answer per entry of column_ranges: a list
+    of (start, end) column ranges (0-based, end exclusive: the genes of one rarefaction replicate), or None
+    for every column. On the ingroup only, as run_fastbaps. fastbaps takes as a site only a variant that two
+    or more genomes share (a variant of one genome, gaps and N are not sites), and it cannot be run on fewer
+    than two sites. An answer is 1 when the part holds no such site: nothing there tells the genomes apart
+    (this pipeline's answer; fastbaps itself refuses such an alignment). It is None, no result, when the
+    part holds exactly one. Both hold only where the ingroup's alignment as a whole has two such sites or
+    more. Where some column varies but it has fewer (genomes that differ only by variants of one genome, gaps
+    or N), fastbaps cannot read the alignment: R stops and this raises RuntimeError for every part, as
+    run_fastbaps does on that alignment. Where no column varies among the ingroup, every answer is 1 and R
+    is not started.
+
+    R is started once. It reads the alignment's variable columns, and each replicate is the sites inside
+    its ranges: fastbaps leaves the constant columns out itself, so that is the partition it finds on that
+    part of the alignment, and for every column the one run_fastbaps finds.
+    """
+    names, _, matrix, positions = read_variable_columns(fasta, with_positions=True)
+    ingroup = [i for i, name in enumerate(names) if name != outgroup]
+    if not ingroup:
+        raise ValueError(f"no ingroup sequences in {fasta}")
+    matrix = matrix[ingroup]
+    varies = (matrix != matrix[0]).any(axis=0)  # among the ingroup: many columns differ in the outgroup alone
+    matrix, positions = matrix[:, varies], positions[varies]
+    if not matrix.shape[1]:
+        return [1] * len(column_ranges)
+    lines = []
+    for ranges in column_ranges:
+        if ranges is None:
+            lines.append("all")
+            continue
+        spans = []
+        for start, end in sorted(ranges):
+            first, last = (int(n) for n in np.searchsorted(positions, [start, end]))
+            if last > first:
+                spans.append(f"{first + 1}-{last}")
+        lines.append(";".join(spans))
+    raw = Path(out_dir) / "fastbaps"
+    raw.mkdir(parents=True, exist_ok=True)
+    sites, wanted, answers = (raw / f"rarefaction_{name}" for name in ("sites.fasta", "ranges.txt", "counts.csv"))
+    try:
+        with open(sites, "w") as handle:
+            for i, row in zip(ingroup, matrix):
+                handle.write(f">{names[i]}\n{row.tobytes().decode()}\n")
+        wanted.write_text("".join(line + "\n" for line in lines))
+        _run(["Rscript", "-e", FASTBAPS_RAREFACTION_R, str(sites), str(wanted), str(answers)])
+        with open(answers, newline="") as f:
+            counts = [None if r["clusters"] in ("NA", "") else int(float(r["clusters"])) for r in csv.DictReader(f)]
+    finally:
+        for path in (sites, wanted, answers):  # R's input and output: not results to keep
+            path.unlink(missing_ok=True)
+    if len(counts) != len(lines):
+        raise RuntimeError(f"fastbaps answered for {len(counts)} of {len(lines)} gene subsets")
+    return counts
 
 
 def run_poppunk(genomes, out_dir, threads=8):

@@ -13,6 +13,10 @@ except ImportError:  # run as a script: python steps/parsing.py
 
 _RAREFACTION_RE = re.compile(r"_g(\d+)_t(\d+)")
 FULL_CORE_XML = f"{FULL_CORE_NAME}_results.xml"
+# The level of a replicate that is a run of the whole core genome, as steps/rarefaction_counts.py stores it
+# (its ALL_GENES), and the name of that level's column in ecotype_support.csv.
+WHOLE_CORE_LEVEL = "all"
+WHOLE_CORE_SUPPORT = "support_all"
 # EcoSim's names for <criterion value>, its fit tolerance: a simulation counts towards the likelihood when
 # its bin counts are within this factor of the observed ones. A run starts at 3 and EcoSim lowers it each
 # time the hill climb ends with zero likelihood.
@@ -177,19 +181,56 @@ def _adjusted_rand_index(labels_a, labels_b):
         return 1.0
     return (pairs - expected) / (maximum - expected)
 
-def compare_to_full_core(folder_path):
+def _replicate_result_files(folder):
+    """The EcoSim result files in a folder that are a rarefaction replicate's by their names, in the order
+    of their names. The full core genome's own result is not a replicate."""
+    return [xml_file for xml_file in sorted(Path(folder).glob("*.xml"))
+            if replicate_key(xml_file.name)[0] not in ("", "full")]
+
+
+def _replicates_in_folder(folder):
+    """The rarefaction replicates saved as EcoSim result files in a folder (one tree per replicate keeps
+    them so), as compare_to_full_core takes them: dicts with file, gene_count, trial, ecotypes (lists of
+    members), criterion, fit_ok. The full core genome's own result is not a replicate."""
+    replicates = []
+    for xml_file in _replicate_result_files(folder):
+        gene_count, trial = replicate_key(xml_file.name)
+        result = parse_ecosim_xml(xml_file)
+        if result is None:
+            continue
+        replicates.append({"file": xml_file.name, "gene_count": int(gene_count), "trial": int(trial),
+                           "ecotypes": [eco["members"] for eco in result["ecotypes"]],
+                           "criterion": result["criterion"], "fit_ok": result["fit_ok"]})
+    return replicates
+
+
+def compare_to_full_core(folder_path, replicates=None):
     """
-    Compare every rarefaction replicate with the full core genome run
+    Compare every rarefaction replicate with the species' result
     (full_core_genome_results.xml). Writes, into folder_path:
 
     - rarefaction_comparison.csv: per replicate, its ecotype count, the full-core
       count, the adjusted Rand index between the two demarcations, the share of
       full-core ecotypes it recovers with exactly the same members, and its fit
       (criterion, fit_ok; see parse_ecosim_xml).
-    - rarefaction_by_gene_count.csv: the same, summarised per gene count. Replicates
-      that did not fit are counted in failed_fits and are part of every average.
+    - rarefaction_by_gene_count.csv: the same, summarised per gene count, with the number of
+      ecotypes that occurs most often (modal_ecotypes; the smallest of several that tie) and in
+      how many replicates. Replicates that did not fit are counted in failed_fits and are part
+      of every average.
     - ecotype_support.csv: for each full-core ecotype, how often each gene count
-      recovers it exactly (a confidence level for that ecotype).
+      recovers it exactly (support_g<genes>), and how often the runs of the whole core
+      genome do (support_all).
+
+    replicates: the replicates as dicts with file, gene_count, trial, ecotypes (lists of members),
+    criterion and fit_ok, as steps/rarefaction_counts.py stores them, there with level and chosen as
+    well; one without ecotypes (no result) is left out. Without the argument they are the replicate
+    result files in the folder.
+
+    The runs of the whole core genome (level "all") are the last level of the three tables, in the first
+    two under the number of its genes. One of them is the species' result itself (chosen). It has its row
+    and is counted among its level's numbers of ecotypes, but a result is not compared with itself: the
+    level's two averages and support_all are those of the other runs, and are left out where there is no
+    other.
 
     Members are compared as EcoSim saw them (clone representatives), since every
     replicate uses the same deduplicated sequences. Returns the written paths,
@@ -203,23 +244,23 @@ def compare_to_full_core(folder_path):
     full_labels = {m: eco["number"] for eco in full["ecotypes"] for m in eco["members"]}
     full_sets = {eco["number"]: frozenset(eco["members"]) for eco in full["ecotypes"]}
 
-    replicates = []  # (gene_count, trial, file, n_ecotypes, ari, recovered_set, criterion, fit_ok)
-    for xml_file in sorted(folder.glob("*.xml")):
-        gene_count, trial = replicate_key(xml_file.name)
-        if gene_count in ("", "full"):
+    given = _replicates_in_folder(folder) if replicates is None else replicates
+    runs = []
+    for replicate in given:
+        if not replicate.get("ecotypes"):
             continue
-        result = parse_ecosim_xml(xml_file)
-        if result is None:
-            continue
-        labels = {m: eco["number"] for eco in result["ecotypes"] for m in eco["members"]}
-        sets = {frozenset(eco["members"]) for eco in result["ecotypes"]}
-        recovered = {num for num, members in full_sets.items() if members in sets}
-        replicates.append((int(gene_count), int(trial), xml_file.name, len(result["ecotypes"]),
-                           _adjusted_rand_index(full_labels, labels), recovered,
-                           result["criterion"], result["fit_ok"]))
-    if not replicates:
+        labels = {m: number for number, members in enumerate(replicate["ecotypes"], start=1) for m in members}
+        sets = {frozenset(members) for members in replicate["ecotypes"]}
+        whole = replicate.get("level") == WHOLE_CORE_LEVEL
+        runs.append({"whole": whole, "gene_count": int(replicate["gene_count"]), "trial": int(replicate["trial"]),
+                     "file": replicate["file"], "count": len(replicate["ecotypes"]),
+                     "ari": _adjusted_rand_index(full_labels, labels),
+                     "recovered": {num for num, members in full_sets.items() if members in sets},
+                     "criterion": replicate["criterion"], "fit_ok": replicate["fit_ok"],
+                     "is_result": whole and replicate.get("chosen") is True})
+    if not runs:
         return []
-    replicates.sort()
+    runs.sort(key=lambda run: (run["whole"], run["gene_count"], run["trial"], run["file"]))
     n_full = len(full["ecotypes"])
 
     def fmt(x):
@@ -231,35 +272,47 @@ def compare_to_full_core(folder_path):
         writer.writerow(["file", "gene_count", "trial", "ecotype_count", "full_core_ecotype_count",
                          "difference", "adjusted_rand_index", "full_core_ecotypes_recovered",
                          "criterion", "fit_ok"])
-        for gene_count, trial, name, count, ari, recovered, criterion, fit_ok in replicates:
-            writer.writerow([name, gene_count, trial, count, n_full, count - n_full,
-                             fmt(ari), fmt(len(recovered) / n_full), criterion, fit_ok])
+        for run in runs:
+            writer.writerow([run["file"], run["gene_count"], run["trial"], run["count"], n_full,
+                             run["count"] - n_full, fmt(run["ari"]), fmt(len(run["recovered"]) / n_full),
+                             run["criterion"], run["fit_ok"]])
 
-    gene_counts = sorted({r[0] for r in replicates})
-    by_count = {g: [r for r in replicates if r[0] == g] for g in gene_counts}
+    levels = {}  # (a run of the whole core genome?, number of genes) -> its runs, the whole core genome last
+    for run in runs:
+        levels.setdefault((run["whole"], run["gene_count"]), []).append(run)
+    # What a level is compared by: its runs other than the species' result itself.
+    others = {level: [run for run in reps if not run["is_result"]] for level, reps in levels.items()}
     per_count = folder / "rarefaction_by_gene_count.csv"
     with open(per_count, "w", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(["gene_count", "replicates", "mean_ecotypes", "median_ecotypes", "min_ecotypes",
                          "max_ecotypes", "full_core_ecotype_count", "mean_adjusted_rand_index",
-                         "mean_full_core_ecotypes_recovered", "failed_fits"])
-        for g, reps in by_count.items():
-            counts = [r[3] for r in reps]
-            aris = [r[4] for r in reps if r[4] is not None]
-            writer.writerow([g, len(reps), fmt(statistics.mean(counts)), statistics.median(counts),
+                         "mean_full_core_ecotypes_recovered", "failed_fits", "modal_ecotypes", "modal_replicates"])
+        for level, reps in levels.items():
+            counts = [run["count"] for run in reps]
+            aris = [run["ari"] for run in others[level] if run["ari"] is not None]
+            tally = Counter(counts)
+            most = max(tally.values())
+            writer.writerow([level[1], len(reps), fmt(statistics.mean(counts)), statistics.median(counts),
                              min(counts), max(counts), n_full,
                              fmt(statistics.mean(aris)) if aris else "",
-                             fmt(statistics.mean(len(r[5]) / n_full for r in reps)),
-                             sum(r[7] is False for r in reps)])
+                             fmt(statistics.mean(len(run["recovered"]) / n_full for run in others[level]))
+                             if others[level] else "",
+                             sum(run["fit_ok"] is False for run in reps),
+                             min(count for count, times in tally.items() if times == most), most])
 
+    compared = [level for level in levels if others[level]]
     support = folder / "ecotype_support.csv"
     with open(support, "w", newline="") as f:
         writer = csv.writer(f)
-        writer.writerow(["ecotype", "size"] + [f"support_g{g}" for g in gene_counts] + ["members"])
+        writer.writerow(["ecotype", "size"]
+                        + [WHOLE_CORE_SUPPORT if whole else f"support_g{genes}" for whole, genes in compared]
+                        + ["members"])
         for eco in full["ecotypes"]:
             num = eco["number"]
             writer.writerow([num, len(eco["members"])]
-                            + [fmt(sum(num in r[5] for r in by_count[g]) / len(by_count[g])) for g in gene_counts]
+                            + [fmt(sum(num in run["recovered"] for run in others[level]) / len(others[level]))
+                               for level in compared]
                             + [";".join(eco["members"])])
 
     return [per_replicate, per_count, support]
@@ -313,11 +366,31 @@ if __name__ == "__main__":
     summary = summarize_ecotypes_in_folder(args.folder)
     print("Ecotype Counts per File:")
     for filename, count in sorted(summary.items()):
-        print(f"{filename}: {count} ecotypes")
+        print(f"{filename}: {count} ecotype{'' if count == 1 else 's'}")
 
     clone_map = args.clone_map or str(Path(args.folder) / "clone_groups.csv")
     path = write_membership_csv(args.folder, clone_map)
     if path:
         print(f"Membership saved to {path}")
-    for path in compare_to_full_core(args.folder):
+    # On one tree for every replicate, step 8 stores the replicates in one file instead of a result file each.
+    stored = None
+    if (Path(args.folder) / "rarefaction_replicates.jsonl.gz").exists():
+        try:
+            from steps.rarefaction_counts import ECOSIM, STORE, read_store
+        except ImportError:  # run as a script: python steps/parsing.py
+            from rarefaction_counts import ECOSIM, STORE, read_store
+        rows = read_store(Path(args.folder) / STORE)
+        if rows:
+            stored = [row for row in rows if row["method"] == ECOSIM]
+        elif _replicate_result_files(args.folder):
+            # A store that is empty, cut off or damaged gives no replicate. Comparing its none would leave
+            # the folder without the tables and without a word: the result files are what there is to go by.
+            print(f"No replicate can be read from the stored replicates ({STORE}): the replicates' result files "
+                  "in this folder are compared instead.")
+        else:
+            # The folder of a run on the one tree, which keeps no result file per replicate: there is nothing
+            # to compare, and the tables step 9 made of the replicates stay.
+            print(f"No replicate can be read from the stored replicates ({STORE}), and this folder has no "
+                  "replicate result file either: the rarefaction's tables are left as they are.")
+    for path in compare_to_full_core(args.folder, stored):
         print(f"Saved {path}")

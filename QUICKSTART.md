@@ -29,7 +29,8 @@ conda activate ecotype
 # Desktop UI (no CLI flags)
 python ui/ui.py
 
-# Small test run: 10 genomes, about 25 minutes on an 8-core laptop
+# Small test run: 10 genomes. It took about 25 minutes on an 8-core laptop when it was timed,
+# before the EcoSim step ran 100 replicates per gene number; it has not been timed since
 python pipeline.py --species "Treponema pallidum" --outgroup "Treponema paraluiscuniculi" \
     --sample-size 10 --db ~/bakta_db/db-light --threads 8
 
@@ -38,6 +39,9 @@ python pipeline.py --csv-file species.csv --db ~/bakta_db/db-light
 
 # Resume a stopped run from a later step
 python pipeline.py --species "Treponema pallidum" --db ~/bakta_db/db-light --start-step 5
+
+# An EcoSim step (8) that stopped or was interrupted goes on from the replicates that were done
+python pipeline.py --species "Treponema pallidum" --start-step 8 --outgroup-id outgroup
 
 # All options
 python pipeline.py --help
@@ -52,16 +56,18 @@ python steps/move_largest_numeric.py input.fasta output.fasta
 python steps/run_trees.py [--fast] [--max-sequences N]
 python steps/reroot_tree.py sorted.fasta tree.nwk output.nwk
 python steps/dedup_clones.py sorted.fasta sorted.fasta clone_groups.csv   # --threshold, default 1e-5
-python steps/rarefaction.py core_gene_alignment.aln                        # needs core_alignment_header.embl alongside
-python steps/parsing.py ecosim_output_X                                    # ecotype counts + membership CSV
-python steps/visualize_ecotypes.py ecosim_output_X                         # trees colored by ecotype
+python steps/rarefaction.py core_gene_alignment.aln                        # a FASTA per gene subset; needs core_alignment_header.embl alongside
+python steps/parsing.py ecosim_output_X                                    # ecotype counts + membership CSV, and the comparison tables from the stored replicates (from the replicates' result files where none can be read from the store)
+python steps/visualize_ecotypes.py ecosim_output_X                         # trees colored by ecotype + the rarefaction figure
 ```
+
+The rarefaction itself, many EcoSim replicates on one tree, has no command of its own: it runs in steps 7 and 8 of `pipeline.py`. `steps/rarefaction.py` writes the sub-alignments that `--per-replicate-trees` uses, and says how much that is before it writes: with the default gene numbers and replicates 63,100 copies of a gene for every genome, by estimate about 12.6 GB for 200 genomes and genes of 1,000 bp on average.
 
 ## 📁 Output Files
 
 Everything lands in `<Species_name>/`:
 
-- `ecosim_output_core_gene_alignment/` - EcoSim results, `ecotype_summary.csv`, `rarefaction_by_gene_count.csv`, `ecotype_membership.csv`, and `ecotype_plots/`
+- `ecosim_output_core_gene_alignment/` - the species' EcoSim result, `ecotype_summary.csv` (its number of ecotypes), `rarefaction_counts.csv` (the number of ecotypes of every rarefaction replicate), `rarefaction_by_gene_count.csv`, `ecotype_membership.csv`, and `ecotype_plots/` (the tree colored by ecotype and the rarefaction figure, `rarefaction_ecotype_counts.png`)
 - `pangenome/` - Panaroo gene presence/absence table and summary statistics
 - `run_parameters.json` - settings, tool and database versions, and which outputs were kept
 
@@ -72,7 +78,9 @@ Choose what is kept with `--keep ITEM` / `--discard ITEM` (e.g. `--keep core_ali
 | Issue | Solution |
 |-------|----------|
 | `VeryFastTree/FastTree not found` or `datasets` not found | `conda activate ecotype` |
-| EcoSim fails on Intel Mac | The bundled `tools/bin` helpers are Apple Silicon only |
+| EcoSim fails on Intel Mac: step 8 stops with `EcoSim could not start one of its helper programs` | The bundled `tools/bin` helpers are Apple Silicon only. The README's Troubleshooting section says how to supply others |
+| `needs Java` / `needs the Java compiler, javac` / `EcoSim could not be started` | The EcoSim step needs a JDK: `conda activate ecotype`. If step 8 had begun, go on with `--start-step 8` |
+| `step 8 has not finished` | The EcoSim step stopped or was interrupted, or step 7 drew the gene subsets again since it ran: run it with `--start-step 8` |
 | `No module named '_tkinter'` | The `ecotype` environment is not active. Run `conda activate ecotype` |
 | Panaroo finds 0 core genes | Use a closer outgroup or more genomes (`--sample-size`) |
 | A step is "Killed" | Out of memory: add `--bakta-jobs 1` or lower `--threads` |

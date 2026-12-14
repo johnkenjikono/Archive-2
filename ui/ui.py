@@ -29,7 +29,7 @@ STEP_NAMES = (
     "Place outgroup + collapse clones",
     "Build tree",
     "Reroot tree",
-    "Rarefaction trees",
+    "Rarefaction gene subsets",
     "EcoSim",
     "Count ecotypes",
     "Plot ecotypes",
@@ -78,6 +78,8 @@ def format_elapsed(seconds: float) -> str:
 # Only Bakta (genomes) and EcoSim (replicates) announce a total and print one line per item;
 # other steps get an indeterminate bar. Matches print()s in pipeline.py and steps/run_ecosim.py.
 _PROGRESS_TOTAL = re.compile(r"Found (\d+) FASTA file(?:s to process|\(s\) in)")
+# The rarefaction on one tree says how far it is in so many words (steps/rarefaction_counts.py, PROGRESS).
+_PROGRESS_COUNT = re.compile(r"(\d+) of (\d+) replicates done")
 _PROGRESS_TICKS = (
     "Successfully processed",
     "Bakta output already exists",
@@ -94,6 +96,12 @@ def progress_total(line: str) -> int | None:
 
 def is_progress_tick(line: str) -> bool:
     return any(marker in line for marker in _PROGRESS_TICKS)
+
+
+def progress_count(line: str) -> tuple[int, int] | None:
+    """(done, total) from a line that states both, as the rarefaction's replicates do."""
+    m = _PROGRESS_COUNT.search(line)
+    return (int(m.group(1)), int(m.group(2))) if m else None
 
 
 def parse_number(raw: str, label: str, default: str, cast=int):
@@ -163,7 +171,7 @@ class FormValues:
     full_core: bool = True
     each_gene: bool = False
     double_precision: bool = True
-    replicates: int = 20
+    replicates: int = 100
     clone_threshold: float = 1e-5
     ani: bool = False
     papers: bool = False
@@ -179,10 +187,14 @@ class FormValues:
     popcogent: bool = False
 
 
+# The box that, unticked, passes --no-full-core: the species' demarcation then comes from the largest gene number.
+FULL_CORE_LABEL = ("Run the whole core genome too (the species' demarcation is chosen among its runs; without it, "
+                   "among the largest gene number's)")
+
 # pipeline.py's optional delimitation methods, with their checkbox labels.
 DELIMITATION = {
     "gmyc": "GMYC on the full core-genome tree (needs R with ape and splits)",
-    "med": "Minimum Entropy Decomposition on the core alignment (needs step 4 in the run)",
+    "med": "Minimum Entropy Decomposition on the core alignment (reads step 4's sorted alignment)",
     "adaptml": "AdaptML habitats and populations (after step 10; turns on the niche analysis)",
     "treecluster": "TreeCluster on the rerooted tree (thresholds 0.001-0.03)",
     "mptp": "mPTP on the rerooted tree",
@@ -191,6 +203,10 @@ DELIMITATION = {
     "popcogent": "PopCOGenT on the genomes (step 2; needs a PopCOGenT install)",
 }
 DELIMITATION_FLAGS = tuple(DELIMITATION)
+# The check boxes of the Advanced settings window stand two in a row, and the descriptions of the "Outputs to
+# keep" are wrapped at this width (points): one box a row, the longest of them on one line each, made the
+# window wider and taller than a laptop screen, and it has a fixed size.
+KEEP_WRAP = 520
 
 
 def build_command(values: FormValues, python_exe: str, pipeline_py: Path) -> list[str]:
@@ -240,7 +256,7 @@ def build_command(values: FormValues, python_exe: str, pipeline_py: Path) -> lis
         argv.append("--each-gene")
     if not values.double_precision:
         argv.append("--no-double-precision")
-    if values.replicates != 20:
+    if values.replicates != 100:  # pipeline.py's own default (steps/rarefaction.py, DEFAULT_REPLICATES)
         argv.extend(["--replicates", str(values.replicates)])
     if values.clone_threshold != 1e-5:
         argv.extend(["--clone-threshold", f"{values.clone_threshold:g}"])
@@ -547,7 +563,7 @@ def main() -> None:
             self.full_core_var = tk.BooleanVar(value=True)
             self.each_gene_var = tk.BooleanVar(value=False)
             self.double_precision_var = tk.BooleanVar(value=True)
-            self.replicates_var = tk.StringVar(value="20")
+            self.replicates_var = tk.StringVar(value="100")
             self.clone_threshold_var = tk.StringVar(value="1e-5")
 
             mode = ttk.LabelFrame(self, text="Start mode")
@@ -647,7 +663,7 @@ def main() -> None:
             analysis = ttk.LabelFrame(self.advanced_frame, text="Analysis")
             analysis.pack(fill="x", pady=6)
             self._track(
-                ttk.Checkbutton(analysis, text="Also run EcoSim on the full core genome and compare",
+                ttk.Checkbutton(analysis, text=FULL_CORE_LABEL,
                                 variable=self.full_core_var)
             ).grid(row=0, column=0, columnspan=2, sticky="w", padx=4, pady=2)
             self._track(
@@ -671,19 +687,21 @@ def main() -> None:
                 (self.gene_content_var, "Gene content x ecotype association (needs the kept pangenome output)"),
             )):
                 self._track(ttk.Checkbutton(extras, text=text, variable=var)).grid(
-                    row=i, column=0, sticky="w", padx=4, pady=1)
+                    row=i // 2, column=i % 2, sticky="w", padx=4, pady=1)
 
             delim = ttk.LabelFrame(self.advanced_frame, text="Other delimitation methods")
             delim.pack(fill="x", pady=6)
             for i, (name, text) in enumerate(DELIMITATION.items()):
                 self._track(ttk.Checkbutton(delim, text=text, variable=self.delim_vars[name])).grid(
-                    row=i, column=0, sticky="w", padx=4, pady=1)
+                    row=i // 2, column=i % 2, sticky="w", padx=4, pady=1)
 
             outputs = ttk.LabelFrame(self.advanced_frame, text="Outputs to keep")
             outputs.pack(fill="x", pady=6)
+            ttk.Style(self).configure("Keep.TCheckbutton", wraplength=KEEP_WRAP)
             for i, (name, (_, desc)) in enumerate(KEEP_ITEMS.items()):
                 self._track(
-                    ttk.Checkbutton(outputs, text=desc[0].upper() + desc[1:], variable=self.keep_vars[name])
+                    ttk.Checkbutton(outputs, text=desc[0].upper() + desc[1:], variable=self.keep_vars[name],
+                                    style="Keep.TCheckbutton")
                 ).grid(row=i // 2, column=i % 2, sticky="w", padx=4, pady=1)
             ttk.Button(self.advanced_frame, text="Done", command=self.advanced_window.withdraw).pack(anchor="e")
 
@@ -760,7 +778,7 @@ def main() -> None:
                 full_core=bool(self.full_core_var.get()),
                 each_gene=bool(self.each_gene_var.get()),
                 double_precision=bool(self.double_precision_var.get()),
-                replicates=parse_number(self.replicates_var.get(), "Replicates per gene count", "20"),
+                replicates=parse_number(self.replicates_var.get(), "Replicates per gene count", "100"),
                 clone_threshold=parse_number(self.clone_threshold_var.get(), "Clone threshold", "1e-5", float),
                 ani=bool(self.ani_var.get()),
                 papers=bool(self.papers_var.get()),
@@ -797,8 +815,11 @@ def main() -> None:
                 self._step, self._total = step, 0
                 self._step_text = f"Step {step} of {LAST_STEP} · {STEP_NAMES[step]}"
             total = progress_total(line)
+            count = progress_count(line)
             if total:
                 self._total, self._done = total, 0
+            elif count:
+                self._done, self._total = count
             elif self._total and is_progress_tick(line):
                 self._done = min(self._done + 1, self._total)
 
