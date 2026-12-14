@@ -3,6 +3,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
@@ -158,6 +159,7 @@ def run_ecosim_batch(
     memory_gb=12,
     full_tree_path=None,
     threads=None,
+    on_timed=None,
 ):
     """Run EcoSim.jar on a batch of FASTA files.
 
@@ -179,6 +181,9 @@ def run_ecosim_batch(
         Tree file to reuse for every FASTA if no per-file tree exists.
     threads : int, optional
         EcoSim worker threads (EcoSim defaults to all CPUs).
+    on_timed : callable, optional
+        Called as on_timed(fasta_name, seconds) for each EcoSim run this call starts, finished or failed
+        (not for a result reused from an earlier run); steps/timing.py sums these per gene count.
 
     Returns (succeeded, failed): the number of FASTA files with a result (new or reused) and without one.
     """
@@ -259,6 +264,7 @@ def run_ecosim_batch(
         if threads:
             # EcoSim exits 1 if -t exceeds the CPU count.
             cmd.append(f"-t={min(threads, os.cpu_count() or threads)}")
+        began = time.perf_counter()
 
         try:
             result = subprocess.run(
@@ -302,6 +308,8 @@ def run_ecosim_batch(
                 print(f"❌ EcoSim error for {fasta_path.name}: {stderr[:500]}")
             else:
                 print(f"❌ EcoSim error for {fasta_path.name}: {e}")
+        if on_timed:
+            on_timed(fasta_path.name, time.perf_counter() - began)
 
     if jar_copies:
         jar_copies.cleanup()

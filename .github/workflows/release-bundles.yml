@@ -1,0 +1,69 @@
+# On a tag push (git tag v1.2.0 && git push origin v1.2.0): build EcoSim's helpers for Linux and Intel macOS,
+# make the three per-platform bundles with tools/make_bundles.sh, and attach them to a GitHub release, so
+# each platform has its own download link. The Apple Silicon helpers are the tracked ones in tools/bin.
+name: Release bundles
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read    # the build jobs only read the code; the last job alone may write (see there)
+
+jobs:
+  linux-helpers:
+    runs-on: ubuntu-22.04   # an older glibc, so the helpers also run on older distributions
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y gfortran
+      - run: bash tools/build_ecosim_linux.sh   # writes tools/linux/bin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: helpers-linux
+          path: tools/linux/bin
+          if-no-files-found: error
+
+  intel-helpers:
+    runs-on: macos-15-intel
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"   # otherwise the helpers only start on the runner's macOS version or newer
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build with Homebrew GCC (Apple clang lacks OpenMP)
+        run: |
+          brew install gcc
+          cc=$(basename "$(ls "$(brew --prefix gcc)"/bin/gcc-[0-9]* | head -1)")
+          ECOSIM_CC="$cc" bash tools/build_ecosim_linux.sh tools/intel
+      - uses: actions/upload-artifact@v4
+        with:
+          name: helpers-intel
+          path: tools/intel/bin
+          if-no-files-found: error
+
+  bundles:
+    needs: [linux-helpers, intel-helpers]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # to create the release
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: helpers-linux
+          path: tools/linux/bin
+      - uses: actions/download-artifact@v4
+        with:
+          name: helpers-intel
+          path: tools/intel/bin
+      - name: Make the bundles
+        run: |
+          chmod +x tools/linux/bin/* tools/intel/bin/*   # artifacts lose the executable bit
+          VERSION="$GITHUB_REF_NAME" REQUIRE_HELPERS=1 bash tools/make_bundles.sh
+          ls -l dist
+      - name: Attach them to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # On a re-run the release already exists: then replace its files.
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz --title "$GITHUB_REF_NAME" --generate-notes --verify-tag \
+            || gh release upload "$GITHUB_REF_NAME" dist/*.tar.gz --clobber

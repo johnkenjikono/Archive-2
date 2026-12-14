@@ -1,0 +1,90 @@
+Species Name,Genomes,Notes,Outgroup,Outgroup Source
+Enterobacter asburiae,99,NCBI taxid 61645,GCF_001729805.1,fastANI: Enterobacter roggenkampii; max ANI to ingroup 93.474 < ingroup minimum 95.233 (20 NCBI genomes sampled)
+Levilactobacillus brevis,98,NCBI taxid 1580,GCF_055379735.1,fastANI: Levilactobacillus acidifarinae DSM 19394 = JCM 15949; max ANI to ingroup 80.032 < ingroup minimum 80.296 (20 NCBI genomes sampled)
+Actinobacillus pleuropneumoniae,97,NCBI taxid 715,GCF_000739435.1,fastANI: Actinobacillus suis ATCC 33415; max ANI to ingroup 88.825 < ingroup minimum 98.35 (20 NCBI genomes sampled)
+Bacillus altitudinis,96,NCBI taxid 293387,,not chosen: NCBI datasets lookup failed for the genus: the name is an exact match for more than one taxid
+Leptospira interrogans,96,NCBI taxid 173,GCF_000306675.2,fastANI: Leptospira mayottensis 200901116; max ANI to ingroup 80.009 < ingroup minimum 97.86 (20 NCBI genomes sampled)
+Pantoea agglomerans,95,NCBI taxid 549,GCF_009646115.1,fastANI: Pantoea eucalypti; max ANI to ingroup 91.192 < ingroup minimum 91.385 (20 NCBI genomes sampled)
+Limosilactobacillus reuteri,93,NCBI taxid 1598,,not chosen: no candidate is measurably further from every ingroup genome than the ingroup's minimum pairwise ANI (94.73); closest by mean ANI: none within fastANI range
+Bordetella parapertussis,92,NCBI taxid 519,GCF_020736265.1,fastANI: Bordetella pertussis; max ANI to ingroup 98.342 < ingroup minimum 99.992 (20 NCBI genomes sampled)
+Pediococcus pentosaceus,92,NCBI taxid 1255,GCF_016127815.1,fastANI: Pediococcus acidilactici; max ANI to ingroup 80.59 < ingroup minimum 97.944 (20 NCBI genomes sampled)
+Escherichia albertii,89,NCBI taxid 208962,GCF_002853715.1,fastANI: Escherichia coli; max ANI to ingroup 90.615 < ingroup minimum 97.648 (20 NCBI genomes sampled)
+Bacillus licheniformis,86,NCBI taxid 1402,,not chosen: NCBI datasets lookup failed for the genus: the name is an exact match for more than one taxid
+Burkholderia multivorans,85,NCBI taxid 87883,GCF_019930785.1,fastANI: Burkholderia dolosa; max ANI to ingroup 89.927 < ingroup minimum 96.827 (20 NCBI genomes sampled)
+Edwardsiella ictaluri,85,NCBI taxid 67780,GCF_000264765.2,fastANI: Edwardsiella anguillarum ET080813; max ANI to ingroup 93.079 < ingroup minimum 99.49 (20 NCBI genomes sampled)
+Latilactobacillus sakei,85,NCBI taxid 1599,GCF_049674265.1,fastANI: Latilactobacillus parasakei; max ANI to ingroup 95.447 < ingroup minimum 96.615 (20 NCBI genomes sampled)
+Clostridium botulinum,84,NCBI taxid 1491,,"not chosen: some ingroup genome pairs fall below fastANI's ~80% range, so the ingroup's minimum ANI cannot be measured"
+Pseudomonas amygdali,84,NCBI taxid 47877,GCF_022557255.1,fastANI: Pseudomonas syringae pv. tagetis; max ANI to ingroup 89.502 < ingroup minimum 97.467 (20 NCBI genomes sampled)
+Klebsiella ornithinolytica,83,NCBI taxid 54291,GCF_006711645.1,fastANI: Klebsiella electrica; max ANI to ingroup 94.023 < ingroup minimum 99.021 (20 NCBI genomes sampled)
+Piscirickettsia salmonis,83,NCBI taxid 1238,GCF_001720395.1,"not measured: Piscirickettsia litoralis (reference genome; Scaffold), the only other species of the genus with a genome"
+Bifidobacterium adolescentis,82,NCBI taxid 1680,GCF_001025195.1,fastANI: Bifidobacterium catenulatum DSM 16992 = JCM 1194 = LMG 11043; max ANI to ingroup 85.637 < ingroup minimum 97.225 (20 NCBI genomes sampled)
+Bifidobacterium breve,81,NCBI taxid 1685,GCF_000196555.1,fastANI: Bifidobacterium longum subsp. longum JCM 1217; max ANI to ingroup 87.145 < ingroup minimum 97.699 (20 NCBI genomes sampled)
+Corynebacterium diphtheriae,81,NCBI taxid 1717,GCF_902702935.1,fastANI: Corynebacterium rouxii; max ANI to ingroup 92.895 < ingroup minimum 97.77 (20 NCBI genomes sampled)
+Francisella tularensis,81,NCBI taxid 263,GCF_001885235.1,fastANI: Francisella hispaniensis FSC454; max ANI to ingroup 91.727 < ingroup minimum 97.466 (20 NCBI genomes sampled)
+Aeromonas caviae,80,NCBI taxid 648,GCF_045014805.1,fastANI: Aeromonas media; max ANI to ingroup 90.232 < ingroup minimum 97.103 (20 NCBI genomes sampled)
+Bacillus pumilus,79,NCBI taxid 1408,,not chosen: NCBI datasets lookup failed for the genus: the name is an exact match for more than one taxid
+Bifidobacterium animalis,78,NCBI taxid 28025,GCF_002706665.1,fastANI: Bifidobacterium pseudolongum subsp. globosum DSM 20092; max ANI to ingroup 81.498 < ingroup minimum 95.61 (20 NCBI genomes sampled)
+Ensifer meliloti,78,NCBI taxid 382,GCF_017488845.2,fastANI: Ensifer canadensis; max ANI to ingroup 81.599 < ingroup minimum 97.24 (20 NCBI genomes sampled)
+Escherichia fergusonii,78,NCBI taxid 564,GCF_002853715.1,fastANI: Escherichia coli; max ANI to ingroup 91.567 < ingroup minimum 98.362 (20 NCBI genomes sampled)
+Borreliella garinii,77,NCBI taxid 29519,GCF_000170955.2,fastANI: Borreliella valaisiana VS116; max ANI to ingroup 92.964 < ingroup minimum 97.613 (20 NCBI genomes sampled)
+Edwardsiella tarda,77,NCBI taxid 636,GCF_016026395.1,fastANI: Edwardsiella hoshinae; max ANI to ingroup 88.92 < ingroup minimum 96.795 (20 NCBI genomes sampled)
+Mammaliicoccus sciuri,77,NCBI taxid 1296,GCF_016725245.1,fastANI: Mammaliicoccus vitulinus; max ANI to ingroup 84.804 < ingroup minimum 95.287 (20 NCBI genomes sampled)
+Riemerella anatipestifer,77,NCBI taxid 34085,,not chosen: no type-strain genome of another Riemerella species on NCBI
+Vibrio alginolyticus,77,NCBI taxid 663,GCF_000024825.1,fastANI: Vibrio antiquarius; max ANI to ingroup 92.766 < ingroup minimum 98.209 (20 NCBI genomes sampled)
+Agrobacterium tumefaciens,76,NCBI taxid 358,GCF_056392075.1,fastANI: Agrobacterium vacciniicorymbosi; max ANI to ingroup 81.063 < ingroup minimum 81.506 (20 NCBI genomes sampled)
+Citrobacter braakii,75,NCBI taxid 57706,GCF_900635425.1,fastANI: Citrobacter freundii; max ANI to ingroup 92.748 < ingroup minimum 92.991 (20 NCBI genomes sampled)
+Enterobacter kobei,75,NCBI taxid 208224,,
+Staphylococcus haemolyticus,75,NCBI taxid 1283,GCA_020544305.1,fastANI: Staphylococcus taiwanensis; max ANI to ingroup 84.235 < ingroup minimum 96.495 (20 NCBI genomes sampled)
+Blattabacterium cuenoti,74,NCBI taxid 1653831,,"not chosen: no candidate is measurably further from every ingroup genome than the ingroup's minimum pairwise ANI (77.19); closest by mean ANI: Blattabacterium clevelandi 80.52, Blattabacterium punctulatus 80.51"
+Citrobacter portucalensis,74,NCBI taxid 1639133,,
+Cutibacterium acnes,74,NCBI taxid 1747,GCF_052654715.2,fastANI: Cutibacterium nasicola; max ANI to ingroup 81.597 < ingroup minimum 96.941 (20 NCBI genomes sampled)
+Pediococcus acidilactici,74,NCBI taxid 1254,GCF_016127775.1,fastANI: Pediococcus pentosaceus; max ANI to ingroup 80.686 < ingroup minimum 96.919 (20 NCBI genomes sampled)
+Clavibacter nebraskensis,73,NCBI taxid 31963,,
+Bordetella holmesii,72,NCBI taxid 35814,,
+Lactobacillus delbrueckii,72,NCBI taxid 1584,,not chosen: no candidate is measurably further from every ingroup genome than the ingroup's minimum pairwise ANI (96.43); closest by mean ANI: none within fastANI range
+Mediterraneibacter gnavus,72,NCBI taxid 33038,,
+Bacillus mycoides,69,NCBI taxid 1405,,
+Fusobacterium animalis,68,NCBI taxid 76859,GCA_965278035.1,fastANI: Fusobacterium paranimalis; max ANI to ingroup 93.481 < ingroup minimum 96.482 (20 NCBI genomes sampled)
+Photobacterium damselae,68,NCBI taxid 38293,,
+Yersinia enterocolitica,68,NCBI taxid 630,,
+Clavibacter michiganensis,66,NCBI taxid 28447,GCF_000069225.1,fastANI: Clavibacter sepedonicus; max ANI to ingroup 92.763 < ingroup minimum 93.292 (20 NCBI genomes sampled)
+Streptococcus salivarius,66,NCBI taxid 1304,,
+Bacillus safensis,65,NCBI taxid 561879,,
+Enterobacter ludwigii,65,NCBI taxid 299767,GCF_009176645.1,fastANI: Enterobacter oligotrophicus; max ANI to ingroup 87.805 < ingroup minimum 88.381 (20 NCBI genomes sampled)
+Lactobacillus crispatus,65,NCBI taxid 47770,,
+Mesomycoplasma ovipneumoniae,65,NCBI taxid 29562,,
+Rickettsia conorii,65,NCBI taxid 781,GCF_000499665.2,fastANI: Rickettsia monacensis; max ANI to ingroup 94.334 < ingroup minimum 96.502 (20 NCBI genomes sampled)
+Tenacibaculum maritimum,64,NCBI taxid 107401,,
+Mycoplasma mycoides,63,NCBI taxid 2102,,
+Aeromonas dhakensis,60,NCBI taxid 196024,,
+Paenibacillus polymyxa,60,NCBI taxid 1406,,
+Phocaeicola vulgatus,60,NCBI taxid 821,,
+Achromobacter xylosoxidans,59,NCBI taxid 85698,,
+Erwinia amylovora,59,NCBI taxid 552,,
+Pseudomonas fluorescens,59,NCBI taxid 294,,
+Trueperella pyogenes,58,NCBI taxid 1661,,
+Bacillus paralicheniformis,57,NCBI taxid 1648923,,
+Klebsiella grimontii,57,NCBI taxid 2058152,,
+Metamycoplasma hominis,57,NCBI taxid 2098,,
+Parabacteroides distasonis,57,NCBI taxid 823,,
+Bacteroides thetaiotaomicron,56,NCBI taxid 818,,
+Edwardsiella piscicida,56,NCBI taxid 1263550,,
+Ligilactobacillus salivarius,56,NCBI taxid 1624,,
+Propionibacterium freudenreichii,56,NCBI taxid 1744,,
+Lactococcus petauri,55,NCBI taxid 1940789,,
+Burkholderia glumae,52,NCBI taxid 337,,
+Campylobacter concisus,52,NCBI taxid 199,,
+Dolosigranulum pigrum,52,NCBI taxid 29394,,
+Fusobacterium polymorphum,52,NCBI taxid 76857,,
+Porphyromonas gingivalis,52,NCBI taxid 837,,
+Providencia rettgeri,52,NCBI taxid 587,,
+Rhizobium croatiense,52,NCBI taxid 2867516,,
+Vibrio harveyi,52,NCBI taxid 669,,
+Yersinia ruckeri,52,NCBI taxid 29486,,
+Enterococcus lactis,51,NCBI taxid 357441,,
+Glaesserella parasuis,51,NCBI taxid 738,GCF_003260095.1,"not measured: Glaesserella australis (reference genome; Scaffold), the only other species of the genus with a genome"
+Taylorella equigenitalis,51,NCBI taxid 29575,,
+Borrelia miyamotoi,50,NCBI taxid 47466,,
+Campylobacter lari,50,NCBI taxid 201,,
+Streptococcus equi,50,NCBI taxid 1336,,
+Xanthomonas arboricola,50,NCBI taxid 56448,,

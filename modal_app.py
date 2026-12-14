@@ -8,6 +8,8 @@ Batch:     modal run --detach modal_app.py --csv-file species.csv --extra "--nic
 All tools: add to --extra: --ani --gene-content --gmyc --med --adaptml --treecluster --mptp
            --fastbaps --poppunk   (all are in the image; a run that starts after step 2 or 6 cannot take them all)
 Results:   modal volume get ecotype-results-v2 Treponema_pallidum/ecosim_output_core_gene_alignment .
+Timings:   modal volume get ecotype-results-v2 Treponema_pallidum/step_timings.csv .
+           (how long each step took, one file per species; pipeline.py writes it into the species folder)
 Keys:      ANTHROPIC_API_KEY (--niche, --adaptml, --papers) and optionally NCBI_API_KEY are sent from the repo's .env.
 Not here:  --popcogent. PopCOGenT needs a 2017 conda env, Mugsy and Infomap 0.18 built by hand, and aligns every
            pair of genomes, which at 200 genomes does not fit in a container's 24 hours.

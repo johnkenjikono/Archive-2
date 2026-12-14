@@ -542,6 +542,13 @@ class BuildCommandTests(unittest.TestCase):
             self.assertNotIn(flag, default)
             self.assertIn(flag, argv)
 
+    def test_split_by_gene_content_box(self):
+        default = build_command(FormValues(mode="species", species="X"), "python", Path("pipeline.py"))
+        argv = build_command(FormValues(mode="species", species="X", split_gene_content=True), "python",
+                             Path("pipeline.py"))
+        self.assertNotIn("--split-gene-content", default)
+        self.assertIn("--split-gene-content", argv)
+
 
 class FillOutgroupsCommandTests(unittest.TestCase):
     def test_fill_command(self):
@@ -780,6 +787,98 @@ class FindBaktaDbsTests(unittest.TestCase):
 
     def test_missing_root_finds_nothing(self):
         self.assertEqual(find_bakta_dbs([Path("/no/such/bakta_db")]), [])
+
+
+class StepTimingTests(unittest.TestCase):
+    """The window reads each step's time from the lines pipeline.py prints (steps/timing.py)."""
+
+    def test_parse_duration(self):
+        from ui import parse_duration
+        for text, seconds in (("3.2s", 3.2), ("0.0s", 0.0), ("42s", 42), ("12m 04s", 724), ("1h 02m 03s", 3723),
+                              ("25h 00m 00s", 90000)):
+            self.assertEqual(parse_duration(text), seconds, text)
+        for text in ("", "soon", "12m", "1:02:03"):
+            self.assertIsNone(parse_duration(text), text)
+
+    def test_durations_round_trip_with_the_pipeline_s_own_format(self):
+        from steps.timing import format_duration as pipeline_format
+        from ui import format_duration, parse_duration
+        for seconds in (0.4, 9.9, 10, 59, 60, 724, 3599, 3600, 3723, 90061):
+            self.assertAlmostEqual(parse_duration(pipeline_format(seconds)), seconds, places=1)
+        for seconds in (12, 724, 3723):  # the running step is shown in the same form
+            self.assertEqual(format_duration(seconds), pipeline_format(seconds))
+        self.assertEqual(format_duration(4.9), "4s")
+
+    def test_a_finished_step(self):
+        from ui import StepTiming, parse_timing_line
+        self.assertEqual(parse_timing_line("⏱  Step 5 (Build full core tree) took 12m 04s"),
+                         StepTiming("5", "Build full core tree", 724.0))
+        self.assertEqual(parse_timing_line("⏱  Step 4b (Collapse clones) took 3.2s\n"),
+                         StepTiming("4b", "Collapse clones", 3.2))
+        self.assertEqual(parse_timing_line("⏱  Step niche (Niche association) took 42s").step, "niche")
+
+    def test_a_label_with_brackets_of_its_own(self):
+        from ui import parse_timing_line
+        timing = parse_timing_line("⏱  Step 2 (Annotate genomes (Bakta)) took 1h 02m 03s")
+        self.assertEqual((timing.label, timing.seconds), ("Annotate genomes (Bakta)", 3723.0))
+
+    def test_a_failed_step(self):
+        from ui import parse_timing_line
+        timing = parse_timing_line("⏱  Step 8 (EcoSim) failed after 1h 02m 03s")
+        self.assertEqual((timing.step, timing.seconds, timing.failed), ("8", 3723.0, True))
+
+    def test_a_gene_count_within_a_step(self):
+        from ui import parse_timing_line
+        timing = parse_timing_line("⏱  Step 8/g20 (EcoSim, 20 genes) took 10m 00s [20 runs, mean 30s]")
+        self.assertEqual((timing.step, timing.label, timing.seconds, timing.runs, timing.mean_seconds),
+                         ("8/g20", "EcoSim, 20 genes", 600.0, 20, 30.0))
+        self.assertTrue(timing.is_detail)
+        one = parse_timing_line("⏱  Step 8/full_core (EcoSim, full core) took 10m 00s [1 run, mean 10m 00s]")
+        self.assertEqual((one.runs, one.mean_seconds), (1, 600.0))
+        self.assertFalse(parse_timing_line("⏱  Step 8 (EcoSim) took 2s").is_detail)
+
+    def test_the_lines_the_pipeline_prints_are_the_lines_the_window_reads(self):
+        from steps.timing import COMPLETED, FAILED, timing_line
+        from ui import parse_timing_line
+        row = {"step": "7b", "label": "Per-draw trees", "seconds": "724.2", "status": COMPLETED}
+        self.assertEqual(parse_timing_line(timing_line(row)).seconds, 724.0)
+        self.assertTrue(parse_timing_line(timing_line({**row, "status": FAILED})).failed)
+        detail = {**row, "step": "7b/g3", "label": "per-draw trees, 3 genes", "runs": "20", "mean_seconds": "36.21"}
+        self.assertEqual(parse_timing_line(timing_line(detail)).runs, 20)
+
+    def test_other_lines_are_not_timings(self):
+        from ui import parse_timing_line
+        for line in ("", "--- 5. Building unrooted tree using FastTree ---", "⏱  Step timings for Test species",
+                     "  5                 Build full core tree          12m 04s   40.0%  completed",
+                     "  total (timed steps)      1h 00m 00s  100.0%", "Step 5 (tree) took 12m 04s",
+                     "⏱  Step 5 (tree) took a while"):
+            self.assertIsNone(parse_timing_line(line), line)
+
+    def test_what_a_line_adds_to_the_list_of_step_times(self):
+        from ui import timing_entry
+        self.assertEqual(timing_entry("⏱  Step 5 (Build full core tree) took 12m 04s"),
+                         "5 · Build full core tree: 12m 04s")
+        self.assertEqual(timing_entry("⏱  Step 8 (EcoSim) failed after 1h 02m 03s"), "8 · EcoSim: 1h 02m 03s  (failed)")
+        self.assertEqual(timing_entry("⏱  Step 8/g20 (EcoSim, 20 genes) took 10m 00s [20 runs, mean 30s]"),
+                         "      EcoSim, 20 genes: 10m 00s (20 runs, mean 30s)")
+        self.assertEqual(timing_entry("⏱  Step 8/full_core (EcoSim, full core) took 9m 00s [1 run, mean 9m 00s]"),
+                         "      EcoSim, full core: 9m 00s (1 run, mean 9m 00s)")
+        self.assertEqual(timing_entry("Row 3: Vibrio vulnificus"), "— Vibrio vulnificus —")  # a CSV batch's next species
+        for line in ("Row 3 failed with exit code 1; continuing to next row.", "--- 8. Running EcoSim ---",
+                     "⏱  Step timings for Vibrio vulnificus", ""):
+            self.assertIsNone(timing_entry(line), line)
+
+    def test_the_status_line_shows_the_running_step_s_time_beside_the_run_s(self):
+        from ui import progress_status
+        self.assertEqual(progress_status("Step 8 of 10 · EcoSim", 37, 101, 724, 3725),
+                         "Step 8 of 10 · EcoSim · 37/101  ·  step 12m 04s  ·  1:02:05 elapsed")
+        self.assertEqual(progress_status("Step 5 of 10 · Build tree", 0, 0, 59.7, 61),
+                         "Step 5 of 10 · Build tree  ·  step 59s  ·  0:01:01 elapsed")
+
+    def test_timing_lines_do_not_change_the_step_the_window_shows(self):
+        self.assertIsNone(step_from_line("⏱  Step 5 (Build full core tree) took 12m 04s"))
+        self.assertIsNone(line_kind("⏱  Step 5 (Build full core tree) took 12m 04s"))
+        self.assertEqual(line_kind("⏱  Step 8 (EcoSim) failed after 1h 02m 03s"), "error")
 
 
 if __name__ == "__main__":

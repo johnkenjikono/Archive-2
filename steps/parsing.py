@@ -181,6 +181,73 @@ def _adjusted_rand_index(labels_a, labels_b):
         return 1.0
     return (pairs - expected) / (maximum - expected)
 
+# What a replicate did with a full-core ecotype it did not reproduce exactly (see classify_ecotype).
+OUTCOMES = ("exact", "split", "lumped", "mixed")
+# The by-gene-count table also gives the outcomes for full-core ecotypes of this many members or more
+# alone: only a large ecotype can be split, so the overall shares hide what happens to them.
+LARGE_ECOTYPE = 10
+# The full core result is called unusually coarse (or fine) when fewer than this share of the draws have
+# as few (or as many) ecotypes as it has: it lies outside the middle 90% of the draws.
+_REFERENCE_TAIL = 0.05
+# With fewer draws than this, the full core result being below or above all of them is too likely by
+# chance (2 in 6 for five draws) to warn about; the table still gives the counts.
+_MIN_DRAWS_TO_WARN = 10
+
+def classify_ecotype(members, replicate_sets):
+    """
+    What one replicate's demarcation did with one full-core ecotype: (outcome, pieces, jaccard).
+
+    - "exact": the replicate has an ecotype with exactly these members.
+    - "split": the members are exactly the union of two or more whole replicate ecotypes
+      (pieces says how many): the replicate cut the same group finer.
+    - "lumped": the ecotype lies wholly inside one larger replicate ecotype: cut coarser.
+    - "mixed": anything else (some members grouped with outsiders and others not, or members the
+      replicate did not demarcate). Replicates that share the full-core tree cannot produce it.
+
+    pieces is the number of replicate ecotypes holding any of the members. jaccard is the best overlap
+    of the ecotype with any one replicate ecotype (shared members / members of either), 1.0 when exact.
+    """
+    members = frozenset(members)
+    touching = [s for s in replicate_sets if s & members]
+    jaccard = max((len(s & members) / len(s | members) for s in touching), default=0.0)
+    if members in touching:
+        return "exact", 1, 1.0
+    if len(touching) >= 2 and frozenset().union(*touching) == members:
+        return "split", len(touching), jaccard
+    if len(touching) == 1 and members < touching[0]:
+        return "lumped", 1, jaccard
+    return "mixed", len(touching), jaccard
+
+def reference_position(n_full, draw_counts):
+    """
+    Where the full core result's ecotype count lies among the draws': "coarser" when fewer than 5% of
+    the draws have as few ecotypes as it has, "finer" when fewer than 5% have as many, else "within"
+    (the middle 90%). A coarse reference has its large ecotypes split by nearly every draw and a fine
+    one has its small ecotypes lumped, whatever the genes drawn, so every support value follows from it.
+    """
+    n = len(draw_counts)
+    if sum(c <= n_full for c in draw_counts) / n < _REFERENCE_TAIL:
+        return "coarser"
+    if sum(c >= n_full for c in draw_counts) / n < _REFERENCE_TAIL:
+        return "finer"
+    return "within"
+
+def _reference_warning(n_full, draw_counts, where):
+    """A plain sentence for a reference outside the middle 90% of enough draws, else ""."""
+    position = reference_position(n_full, draw_counts)
+    if position == "within" or len(draw_counts) < _MIN_DRAWS_TO_WARN:
+        return ""
+    n = len(draw_counts)
+    spread = (f"median {statistics.median(draw_counts):g}, range {min(draw_counts)} to {max(draw_counts)}")
+    if position == "coarser":
+        return (f"The full core genome run has {n_full} ecotypes and {sum(c > n_full for c in draw_counts)} "
+                f"of the {n} draws {where} have more ({spread}). Its cut is unusually coarse, so the "
+                "draws split its larger ecotypes and their support is low for that reason.")
+    return (f"The full core genome run has {n_full} ecotypes and {sum(c < n_full for c in draw_counts)} "
+            f"of the {n} draws {where} have fewer ({spread}). Its cut is unusually fine, so the "
+            "draws merge its smaller ecotypes and their support is low for that reason.")
+
+
 def _replicate_result_files(folder):
     """The EcoSim result files in a folder that are a rarefaction replicate's by their names, in the order
     of their names. The full core genome's own result is not a replicate."""

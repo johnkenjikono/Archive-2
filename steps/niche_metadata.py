@@ -233,7 +233,7 @@ def run_niche_analysis(ecosim_out_dir, species, labeler=label_with_claude, fetch
     outputs = (*NICHE_TABLES, "genome_metadata.csv")
     if _labelled_ecotypes(out / "genome_metadata.csv") != ecotype_of:
         # An earlier run's files describe other ecotypes: a failure below must not leave them.
-        for name in outputs:
+        for name in (*outputs, *(p.name for p in out.glob("habitat_tree_*"))):  # habitat_tree.py's, same ecotypes
             (out / name).unlink(missing_ok=True)
         earlier = {}
     else:  # same ecotypes: its host and niche stand in for any record Claude refuses or leaves out below
@@ -299,7 +299,21 @@ def run_niche_analysis(ecosim_out_dir, species, labeler=label_with_claude, fetch
     print(f"Saved {assoc_path}")
     if others:
         print(f"Saved {out / 'method_niche_association.csv'}")
+    _habitat_along_the_tree(out)
     return assoc_path
+
+
+def _habitat_along_the_tree(out):
+    """The same association from the ecotypes up the tree (steps/habitat_tree.py), on the labels just written.
+    An add-on to the tables above: a failure only warns."""
+    try:
+        try:
+            from steps.habitat_tree import run_habitat_tree
+        except ImportError:  # run as a script: python steps/niche_metadata.py
+            from habitat_tree import run_habitat_tree
+        run_habitat_tree(out)
+    except Exception as exc:
+        print(f"Warning: habitat association along the tree failed: {exc}")
 
 
 def write_method_association(out, clusters, columns):

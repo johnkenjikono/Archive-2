@@ -13,6 +13,7 @@ from unittest import mock
 import pipeline
 from pipeline import run_tree_pipeline
 from steps import parsing
+from steps.parsing import classify_ecotype, reference_position
 from steps.parsing import (FULL_CORE_XML, _replicates_in_folder, compare_to_full_core, parse_ecosim_xml,
                            write_tree_support)
 from steps.rarefaction_counts import (ALL_GENES, COUNTS_TABLE, STORE, other_method_rows, read_manifest, read_store,
@@ -914,6 +915,46 @@ class TreeSupportTest(unittest.TestCase):
         self.assertEqual(tree_support({1: "ab", 2: "ce", 3: "d", 4: "f"}),
                          {1: (2, "True", "0.990"), 2: (2, "False", ""), 3: (1, "", ""), 4: (1, "", "")})
         self.assertEqual(tree_support({1: "ab", 2: "cdef"}), {1: (2, "True", "0.990"), 2: (4, "True", "0.650")})
+
+
+class ClassifyEcotypeTest(unittest.TestCase):
+    """What one replicate did with one full-core ecotype: (outcome, pieces, best Jaccard overlap)."""
+
+    ECOTYPE = frozenset("abcd")
+
+    def classify(self, *replicate):
+        return classify_ecotype(self.ECOTYPE, {frozenset(members) for members in replicate})
+
+    def test_the_same_members_are_exact(self):
+        self.assertEqual(self.classify("abcd", "ef"), ("exact", 1, 1.0))
+
+    def test_whole_replicate_ecotypes_that_add_up_to_it_are_a_split_with_that_many_pieces(self):
+        self.assertEqual(self.classify("ab", "cd", "ef"), ("split", 2, 0.5))
+        self.assertEqual(self.classify("a", "b", "cd", "ef"), ("split", 3, 0.5))
+
+    def test_an_ecotype_wholly_inside_a_larger_one_is_lumped(self):
+        self.assertEqual(self.classify("abcde", "f"), ("lumped", 1, 0.8))
+        self.assertEqual(classify_ecotype({"e"}, {frozenset("abcde"), frozenset("f")}), ("lumped", 1, 0.2))
+
+    def test_members_grouped_with_outsiders_in_part_are_mixed(self):
+        outcome, pieces, jaccard = self.classify("abe", "cd", "f")
+        self.assertEqual((outcome, pieces), ("mixed", 2))
+        self.assertEqual(jaccard, 0.5)  # {c, d}: 2 shared of 4; {a, b, e} has 2 shared of 5
+
+    def test_members_the_replicate_left_out_are_mixed_not_split(self):
+        self.assertEqual(self.classify("ab", "c")[0], "mixed")
+        self.assertEqual(self.classify("ef"), ("mixed", 0, 0.0))
+
+
+class ReferencePositionTest(unittest.TestCase):
+    """Where the full core result's ecotype count lies among the draws' (parsing.reference_position)."""
+
+    def test_position_is_outside_when_fewer_than_one_draw_in_twenty_is_on_its_side(self):
+        self.assertEqual(reference_position(27, [29] * 20), "coarser")
+        self.assertEqual(reference_position(27, [25] + [29] * 19), "within")  # 1 of 20 is as coarse
+        self.assertEqual(reference_position(27, [27] + [29] * 19), "within")  # a draw equal to it counts
+        self.assertEqual(reference_position(62, [30] * 20), "finer")
+        self.assertEqual(reference_position(45, [36, 45, 62] * 7), "within")
 
 
 if __name__ == "__main__":

@@ -11,7 +11,10 @@ import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from steps.interactive_tree import write_interactive_tree
+from steps.delimitation import write_membership
+from steps.interactive_tree import (write_interactive_tree, method_memberships, _method_colors, dataset_summary,
+                                    dataset_html, dataset_log, record_pangenome_counts, is_small_core,
+                                    SMALL_CORE_GENES, SINGLETON_COLOR)
 from steps.parsing import FULL_CORE_XML
 from steps.rarefaction_counts import (ALL_GENES, COUNTS_TABLE, FIT_MODES, OWN_TREE, STORE, read_store, run_rarefaction,
                                       write_counts_table)
@@ -22,6 +25,22 @@ from steps.visualize_ecotypes import _bars_to_name, load_rarefaction_counts
 # outgroup is sister to everything; E1 = (a,b) and E2 = c are clades, E3 = d + e is split by c2 (E4).
 TREE = "(outgroup:0.5,((a:0.1,b:0.2):0.1,(c:0.3,(d:0.1,(c2:0.1,e:0.2):0.1):0.1):0.1):0.1);"
 ECOTYPES = {1: ["a", "b"], 2: ["c"], 3: ["d", "e"], 4: ["c2"]}
+
+# The same tree as the builder writes it: unrooted, from a node in the middle, with a support value per
+# internal branch. 0.81 and 0.66 sit on nodes that TREE, rooted on the outgroup, does not have.
+UNROOTED_SUPPORT_TREE = ("(d:0.1,(c2:0.1,e:0.2)0.420:0.1,"
+                         "(c:0.3,((a:0.1,b:0.2)0.950:0.1,outgroup:0.6)0.810:0.1)0.660:0.1);")
+
+
+def support_by_tips(data):
+    """{names of the tips below a node, joined: its support} for the internal nodes of the page's tree."""
+    nodes, below = data["nodes"], {}
+    for i in range(len(nodes) - 1, -1, -1):
+        if nodes[i]["t"] >= 0:
+            below[i] = [data["tips"][nodes[i]["t"]]["name"]]
+        if nodes[i]["p"] >= 0:
+            below.setdefault(nodes[i]["p"], []).extend(below[i])
+    return {"+".join(sorted(below[i])): n["s"] for i, n in enumerate(nodes) if n["t"] < 0}
 
 
 def write_run(folder, support=True, whole_core=False):
@@ -218,6 +237,9 @@ class InteractiveTreeDataTest(unittest.TestCase):
         self.assertEqual([(r["first"], r["last"]) for r in rows], [(3, 3), (5, 5)])
         self.assertTrue(all(r["split"] for r in rows))
         self.assertFalse(self.row(tree_data(self.folder), 1)["split"])
+        # each piece gives its own tips beside the ecotype's total, so the pieces add up to the ecotype
+        self.assertEqual([(r["part_unique"], r["unique"]) for r in rows], [(1, 2), (1, 2)])
+        self.assertIn("${r.part_genomes} of ${r.genomes} genome", write_interactive_tree(self.folder).read_text())
 
     def test_rarefaction_recovery_follows_gene_count_order(self):
         write_run(self.folder)
@@ -284,6 +306,70 @@ class InteractiveTreeDataTest(unittest.TestCase):
         data = tree_data(self.folder)
         self.assertEqual(self.row(data, 1)["sh"], "")
         self.assertEqual({tip["support"] for tip in data["tips"]}, {""})
+
+    def test_every_internal_node_carries_the_support_of_its_own_branch(self):
+        write_run(self.folder)
+        (self.folder / "full_core_tree_support.nwk").write_text(UNROOTED_SUPPORT_TREE + "\n")
+        data = tree_data(self.folder)
+        self.assertEqual(support_by_tips(data), {
+            "a+b+c+c2+d+e": None,  # the root: the branch above it was the outgroup's
+            "a+b": 0.95, "c2+e": 0.42,
+            "c+c2+d+e": 0.81,      # written in the file on the node above a, b and the outgroup
+            "c2+d+e": 0.66,        # written on the node above a, b, c and the outgroup
+        })
+        self.assertTrue(all(n["s"] is None for n in data["nodes"] if n["t"] >= 0))
+        self.assertEqual(data["node_support"], {"weak": 0.7, "strong": 0.9, "builder": "VeryFastTree",
+                                                "labelled": 4, "internal": 5})
+
+    def test_the_page_holds_the_values_and_says_what_they_are(self):
+        write_run(self.folder)
+        (self.folder / "full_core_tree_support.nwk").write_text(UNROOTED_SUPPORT_TREE + "\n")
+        (self.folder.parent / "run_parameters.json").write_text(
+            '{"software": {"veryfasttree": "VeryFastTree 4.0.5 (OpenMP, SSE4.1)"}}')
+        page = write_interactive_tree(self.folder).read_text()
+        for value in ("0.95", "0.42", "0.81", "0.66"):
+            self.assertIn(f'"s": {value}', page)
+        self.assertIn('"builder": "VeryFastTree 4.0.5"', page)
+        for text in ('name="node-mode"', "SH-like local support", "not classic bootstrap percentages",
+                     "not a bootstrap percentage", "weak (branch dashed)"):
+            self.assertIn(text, page)
+
+    def test_no_support_tree_means_no_node_values_and_no_controls(self):
+        write_run(self.folder)
+        data = tree_data(self.folder)
+        self.assertIsNone(data["node_support"])
+        self.assertEqual({n["s"] for n in data["nodes"]}, {None})
+
+    def test_a_replicate_s_own_tree_takes_no_values_from_another_topology(self):
+        # Under --per-replicate-trees a replicate's tree is not the full core tree. Sharing a branch with it
+        # is not enough: the value would be that branch's support in another alignment's tree.
+        write_run(self.folder)
+        (self.folder / FULL_CORE_XML).rename(self.folder / "core_g20_t1_results.xml")
+        (self.folder / "full_core_tree_support.nwk").write_text(
+            "(d:0.1,(c:0.1,e:0.2)0.420:0.1,(c2:0.3,((a:0.1,b:0.2)0.950:0.1,outgroup:0.6)0.810:0.1)0.660:0.1);\n")
+        self.assertIsNone(tree_data(self.folder)["node_support"])
+        # The shared full core tree (the default) is the tree every replicate was run on.
+        (self.folder / "full_core_tree_support.nwk").write_text(UNROOTED_SUPPORT_TREE + "\n")
+        self.assertEqual(tree_data(self.folder)["node_support"]["labelled"], 4)
+
+    @unittest.skipUnless(NODE, "node is not installed")
+    def test_without_the_bootstrap_the_dots_show_the_trees_support_and_a_weak_branch_is_dashed(self):
+        write_run(self.folder)
+        (self.folder / "full_core_tree_support.nwk").write_text(UNROOTED_SUPPORT_TREE + "\n")
+        page = write_interactive_tree(self.folder)
+        data = data_in(page.read_text())
+        drawn = show_page(page, at="#all")["drawn"]
+        dots = {int(c.get("data-n")): (c.get("fill"), c.get("stroke"))
+                for c in ET.fromstring(drawn).iter("circle") if c.get("data-n")}
+        strong, moderate, weak = "#1b7837", "#b35806", "#c51b29"
+        expected = {0.95: (strong, "#fff"), 0.81: (moderate, "#fff"), 0.66: ("#fff", weak), 0.42: ("#fff", weak),
+                    None: ("#fff0", None)}  # the root has no value: a dot to click, without a color
+        for i, node in enumerate(data["nodes"]):
+            if node["t"] < 0:
+                self.assertEqual(dots[i], expected[node["s"]], node["s"])
+        self.assertEqual(drawn.count('stroke-dasharray="3 2"'), 2)  # the branches above the two weak nodes
+        self.assertEqual(sorted(text for text, element in texts_of(drawn) if element.get("class") == "sup"),
+                         ["0.42", "0.66", "0.81", "0.95"])
 
     def test_strain_keeps_clones_and_environmental_metadata(self):
         write_run(self.folder)
@@ -1013,6 +1099,395 @@ class SupportColumnsShownTest(unittest.TestCase):
                 self.assertEqual([note for note in notes if "whole core genome" in note], [])
         said = paragraphs(self.shown("#E1", whole_core=False)["panel"])
         self.assertIn("Recovered exactly in: 0% of 1-gene subsets, 25% of 20-gene subsets.", said)
+
+
+MEMBERSHIP_HEADER = "file,gene_count,trial,ecotype,ecotype_size,taxon,representative\n"
+
+
+def write_method(path, method, groups):
+    """A membership file as the delimitation steps write it: groups is {genome: group id}."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(MEMBERSHIP_HEADER + "".join(f"{method},,,{g},1,{taxon},{taxon}\n" for taxon, g in groups.items()))
+
+
+class MethodTabsTest(unittest.TestCase):
+    """EcoSim's ecotypes in the fixture: E1 = a, b; E2 = c; E3 = d, e; E4 = c2. Tips in tree order: a b c d c2 e."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name) / "Listeria_monocytogenes"
+        self.folder = self.base / "ecosim_output_x"
+        self.folder.mkdir(parents=True)
+        write_run(self.folder)
+
+    def data(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            return tree_data(self.folder)
+
+    def method(self, key):
+        return next(m for m in self.data()["methods"] if m["key"] == key)
+
+    def test_ecosim_alone_is_one_method_and_nothing_fails(self):
+        data = self.data()
+        self.assertEqual([m["key"] for m in data["methods"]], ["ecosim"])
+        ecosim = data["methods"][0]
+        self.assertEqual((ecosim["n_groups"], ecosim["n_singletons"], ecosim["missing_tips"]), (4, 2, 0))
+        self.assertEqual([g["label"] for g in ecosim["groups"]], ["E1", "E2", "E3", "E4"])
+        self.assertEqual(ecosim["tip"], [0, 0, 1, 2, 3, 2])
+        self.assertEqual(data["comparison"], {"ari": [[1.0]], "n": [[6]], "tips": 6})
+        page = write_interactive_tree(self.folder).read_text()
+        self.assertIn('id="tabs"', page)
+        self.assertIn("No other delimitation method left results", page)
+
+    def test_every_method_with_a_membership_file_gets_a_tab_in_a_fixed_order(self):
+        same = dict(a=1, b=1, c=2, d=3, e=3, c2=4)
+        for path, method in ((self.base / "delimitation" / "treecluster_t0.03_membership.csv", "treecluster_t0.03"),
+                             (self.base / "delimitation" / "treecluster_t0.001_membership.csv", "treecluster_t0.001"),
+                             (self.base / "delimitation" / "poppunk_membership.csv", "poppunk"),
+                             (self.base / "delimitation" / "mptp_membership.csv", "mptp"),
+                             (self.folder / "gmyc_membership.csv", "gmyc"),
+                             (self.folder / "adaptml_membership.csv", "adaptml"),
+                             (self.base / "med_output_x" / "ecotype_membership.csv", "med")):
+            write_method(path, method, same)
+        methods = self.data()["methods"]
+        self.assertEqual([m["key"] for m in methods], ["ecosim", "gmyc", "med", "adaptml", "treecluster_t0.001",
+                                                       "treecluster_t0.03", "mptp", "poppunk"])
+        self.assertEqual([m["label"] for m in methods], ["EcoSim", "GMYC", "MED", "AdaptML", "TreeCluster 0.001",
+                                                         "TreeCluster 0.03", "mPTP", "PopPUNK"])
+        self.assertEqual(methods[2]["source"], "med_output_x/ecotype_membership.csv")
+
+    def test_a_method_is_drawn_on_the_same_tree_with_the_tips_in_the_same_order(self):
+        write_method(self.folder / "gmyc_membership.csv", "gmyc", dict(a=1, b=1, c=1, d=2, e=2, c2=2))
+        data = self.data()
+        gmyc = data["methods"][1]
+        for per_node in ("c", "r", "h"):
+            self.assertEqual(len(gmyc[per_node]), len(data["nodes"]))
+        self.assertEqual(gmyc["tip"], [0, 0, 0, 1, 1, 1])  # one entry per tip of data["tips"], in its order
+        self.assertEqual([(g["id"], g["unique"], g["genomes"]) for g in gmyc["groups"]], [("1", 3, 5), ("2", 3, 3)])
+        self.assertEqual((gmyc["n_groups"], gmyc["n_singletons"]), (2, 0))
+        # (a, b, c) is not a clade: its overview has a row for (a, b) and one for c, both of group 0.
+        self.assertEqual([(r["eco"], r["first"], r["last"], r["split"]) for r in gmyc["rows"]],
+                         [(0, 0, 1, True), (0, 2, 2, True), (1, 3, 5, False)])
+        # EcoSim's own drawing is untouched by the other method's.
+        self.assertEqual([r["eco"] for r in data["rows"]], [1, 2, 3, 4, 3])
+
+    def test_adjusted_rand_index_with_ecosim_and_between_methods(self):
+        # Against E1 = a, b; E2 = c; E3 = d, e; E4 = c2: 2 pairs together in both, 2 in EcoSim, 6 in the
+        # method, 15 pairs in all: (2 - 2*6/15) / ((2 + 6)/2 - 2*6/15) = 0.375.
+        write_method(self.folder / "gmyc_membership.csv", "gmyc", dict(a=1, b=1, c=1, d=2, e=2, c2=2))
+        write_method(self.base / "med_output_x" / "ecotype_membership.csv", "med", dict(a=7, b=7, c=8, d=9, e=9, c2=5))
+        comparison = self.data()["comparison"]
+        self.assertEqual(comparison["ari"], [[1.0, 0.375, 1.0], [0.375, 1.0, 0.375], [1.0, 0.375, 1.0]])
+        self.assertEqual(comparison["n"], [[6] * 3] * 3)
+
+    def test_genomes_a_method_left_out_are_counted_and_not_compared(self):
+        write_method(self.folder / "gmyc_membership.csv", "gmyc", dict(a=1, b=1, c=1, d=2, c2=2))  # no e
+        data = self.data()
+        gmyc = data["methods"][1]
+        self.assertEqual((gmyc["missing_tips"], gmyc["missing_genomes"]), (1, 1))
+        self.assertEqual(gmyc["tip"], [0, 0, 0, 1, 1, -1])
+        self.assertEqual([r.get("missing", False) for r in gmyc["rows"]][-1], True)
+        self.assertEqual(data["comparison"]["n"][0], [6, 5])
+        # Over a, b, c, d, c2: 1 pair together in both, 1 in EcoSim, 4 in the method, 10 pairs in all.
+        self.assertAlmostEqual(data["comparison"]["ari"][0][1], (1 - 0.4) / (2.5 - 0.4), places=4)
+
+    def test_a_tip_stands_for_its_clones(self):
+        # The tree methods write the clones with their tip's group (write_membership): nothing is mixed.
+        with contextlib.redirect_stdout(io.StringIO()):
+            write_membership(self.folder / "gmyc_membership.csv", "gmyc", dict(a="1", b="1", c="2", d="2", e="2", c2="2"),
+                             clone_map=self.folder / "clone_groups.csv", outgroup="outgroup")
+        gmyc = self.method("gmyc")
+        self.assertEqual((gmyc["mixed_tips"], gmyc["missing_tips"], gmyc["extra_genomes"]), (0, 0, 0))
+        self.assertEqual(gmyc["groups"][0]["genomes"], 4)  # a, its clones a2 and a3, and b
+        # A genome method clusters every genome: a clone in another group is counted, the tip keeps its own.
+        write_method(self.base / "delimitation" / "poppunk_membership.csv", "poppunk",
+                     dict(a=1, a2=1, a3=9, b=1, c=2, d=2, e=2, c2=2))
+        poppunk = self.method("poppunk")
+        self.assertEqual((poppunk["mixed_tips"], poppunk["tip"][0], poppunk["n_groups"]), (1, 0, 2))
+
+    def test_a_tip_whose_own_genome_is_left_out_takes_its_clones_group(self):
+        write_method(self.base / "delimitation" / "poppunk_membership.csv", "poppunk",
+                     dict(a2=5, a3=5, b=5, c=2, d=2, e=2, c2=2))
+        poppunk = self.method("poppunk")
+        self.assertEqual((poppunk["tip"][:2], poppunk["missing_tips"]), ([0, 0], 0))
+
+    def test_group_ids_need_not_be_numbers(self):
+        write_method(self.base / "delimitation" / "treecluster_t0.01_membership.csv", "treecluster_t0.01",
+                     {"a": "PP1_A", "b": "PP1_A", "c": "singleton_c", "d": "0.0", "e": "0.0", "c2": "x"})
+        groups = self.method("treecluster_t0.01")["groups"]
+        self.assertEqual([(g["id"], g["label"]) for g in groups],
+                         [("PP1_A", "#1"), ("singleton_c", "#2"), ("0.0", "0.0"), ("x", "x")])
+        self.assertEqual([g["key"] for g in groups], [0, 1, 2, 3])
+
+    def test_the_outgroup_and_genomes_not_in_the_tree_are_left_out(self):
+        write_method(self.base / "delimitation" / "poppunk_membership.csv", "poppunk",
+                     dict(outgroup=1, a=1, b=1, c=2, d=2, e=2, c2=2, zz=3, zy=3))
+        poppunk = self.method("poppunk")
+        self.assertEqual((poppunk["extra_genomes"], poppunk["n_groups"], len(poppunk["tip"])), (2, 2, 6))
+
+    def test_a_group_takes_the_color_of_the_ecotype_it_matches_and_single_tips_are_gray(self):
+        write_method(self.folder / "gmyc_membership.csv", "gmyc", dict(a=4, b=4, c=5, d=6, e=6, c2=6))
+        data = self.data()
+        ecosim, gmyc = data["methods"]
+        color = {g["label"]: g["color"] for g in ecosim["groups"]}
+        self.assertEqual([g["color"] for g in gmyc["groups"]], [color["E1"], SINGLETON_COLOR, color["E3"]])
+        self.assertEqual(gmyc["n_singletons"], 1)
+
+    def test_many_groups_get_distinct_colors(self):
+        # 60 two-tip groups, more than the named palette holds, none of them an EcoSim ecotype's color.
+        tips_of = {g: {f"t{g}a", f"t{g}b"} for g in range(60)}
+        colors = _method_colors(tips_of, {1: {"a", "b"}}, {1: "#1f77b4"})
+        self.assertEqual(len(set(colors.values())), 60)
+
+    def test_a_file_that_names_no_genome_or_cannot_be_read_gives_no_tab(self):
+        (self.folder / "gmyc_membership.csv").write_text(MEMBERSHIP_HEADER)
+        (self.base / "delimitation").mkdir()
+        (self.base / "delimitation" / "mptp_membership.csv").write_text("not,the,columns\n1,2,3\n")
+        self.assertEqual([m["key"] for m in self.data()["methods"]], ["ecosim"])
+        self.assertEqual(method_memberships(self.folder), [])
+
+    def test_the_page_draws_the_tabs_and_the_compare_view_from_the_data(self):
+        write_method(self.folder / "gmyc_membership.csv", "gmyc", dict(a=1, b=1, c=1, d=2, e=2, c2=2))
+        with contextlib.redirect_stdout(io.StringIO()):
+            page = write_interactive_tree(self.folder).read_text()
+        for text in ('data-tab="compare"', "Adjusted Rand index", "Agreement with EcoSim", "const SUP = DATA.node_support"):
+            self.assertIn(text, page)
+        # Self-contained: no script, style sheet, image or font is fetched (the only URLs are links to NCBI).
+        self.assertNotRegex(page, r"<(script|link|img|iframe)\b[^>]*\s(src|href)=|@import|url\([^#]")
+
+
+RTAB = "Gene\toutgroup\tg1\tg2\tg3\nfam1\t1\t1\t1\t1\nfam2\t0\t1\t1\t0\nfam3\t0\t0\t1\t0\n"
+
+
+def write_pangenome(base, core=2209, soft=153, rtab=True, ingroup=True):
+    pangenome = base / "pangenome"
+    pangenome.mkdir(parents=True, exist_ok=True)
+    (pangenome / "summary_statistics.txt").write_text(
+        f"Core genes\t(99% <= strains <= 100%)\t{core}\nSoft core genes\t(95% <= strains < 99%)\t{soft}\n"
+        "Shell genes\t(15% <= strains < 95%)\t1338\nCloud genes\t(0% <= strains < 15%)\t7546\n"
+        "Total genes\t(0% <= strains <= 100%)\t11246\n")
+    if rtab:
+        (pangenome / "gene_presence_absence.Rtab").write_text(RTAB)
+    if ingroup:
+        (pangenome / "core_gene_counts.csv").write_text(
+            "ingroup_genomes,core_threshold,ingroup_core_genes,shared_with_outgroup,ingroup_only\n3,0.95,2367,240,2127\n")
+    return pangenome
+
+
+class DatasetSummaryTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name) / "Listeria_monocytogenes"
+        self.folder = self.base / "ecosim_output_x"
+        self.folder.mkdir(parents=True)
+
+    def manifest(self, pool=237, genes=2362):
+        (self.folder / "rarefaction_genes.csv").write_text(
+            "file,gene_count,trial,alignment_bp,genes,sampled_from\n"
+            f"sim_species_g1_t1,1,1,1035,g1.aln,{pool}\nsim_species_g20_t1,20,1,20000,g1.aln;g2.aln,{pool}\n"
+            f"full_core_genome,{genes},,2443692,all,{genes}\n")
+
+    def test_counts_come_from_the_files_the_run_left(self):
+        write_pangenome(self.base)
+        self.manifest()
+        (self.base / "sampled_accessions.json").write_text('{"assemblies_listed": 308, "accessions": ["g1", "g2", "g3"]}')
+        d = dataset_summary(self.folder, tree_genomes=3, unique_sequences=2, params={"outgroup": "Listeria innocua"})
+        self.assertEqual(
+            (d["pangenome_genomes"], d["all_genomes"], d["outgroup_in_pangenome"], d["downloaded"], d["assemblies_listed"]),
+            (3, 4, True, 3, 308))
+        self.assertEqual((d["gene_families"], d["core_genes"], d["core_threshold"]), (3, 2362, 0.95))
+        self.assertEqual((d["ingroup_core_genes"], d["ingroup_core_threshold"]), (2367, 0.95))
+        self.assertEqual((d["alignment_genes"], d["rarefaction_pool"], d["alignment_bp"]), (2362, 237, 2443692))
+        self.assertIs(d["small_core"], False)
+        text = dataset_html(d)
+        for part in ("<b>3</b> genomes in the pangenome + outgroup (Listeria innocua)", "3 downloaded of the 308 NCBI listed",
+                     "<b>3</b> genomes in the tree, <b>2</b> unique sequences after clone collapsing",
+                     "<b>2,362</b> core genes", "in &ge; 95% of all 4 genomes, outgroup included",
+                     "2,367 in &ge; 95% of the ingroup alone",
+                     "<b>237</b> of the 2,362 genes in the core alignment usable for rarefaction",
+                     "core alignment <b>2,443,692</b> bp"):
+            self.assertIn(part, text)
+        self.assertNotIn("Small core genome", text)
+        self.assertNotIn("not recorded", text)
+
+    def test_the_core_threshold_is_the_one_the_summary_file_states(self):
+        pangenome = write_pangenome(self.base)
+        stats = pangenome / "summary_statistics.txt"
+        stats.write_text(stats.read_text().replace("(95% <= strains < 99%)", "(90% <= strains < 99%)"))
+        d = dataset_summary(self.folder)
+        self.assertEqual(d["core_threshold"], 0.9)
+        self.assertIn("in &ge; 90% of all 4 genomes", dataset_html(d))
+
+    def test_small_core_badge_on_both_sides_of_the_limit(self):
+        self.assertEqual(SMALL_CORE_GENES, 1000)
+        for core, small in ((SMALL_CORE_GENES - 1, True), (SMALL_CORE_GENES, False), (SMALL_CORE_GENES + 1, False)):
+            write_pangenome(self.base, core=core - 100, soft=100)
+            d = dataset_summary(self.folder)
+            self.assertEqual((d["judged_core_genes"], d["small_core"]), (core, small))
+            self.assertEqual("Small core genome" in dataset_html(d), small)
+        self.assertIn("999 core genes, fewer than 1,000", dataset_html(dataset_summary(
+            write_pangenome(self.base, core=899, soft=100).parent / "ecosim_output_x")))
+        self.assertEqual((is_small_core(999), is_small_core(1000), is_small_core(None)), (True, False, None))
+
+    def test_an_old_folder_says_not_recorded_and_shows_no_badge(self):
+        d = dataset_summary(self.folder)
+        self.assertEqual({d[k] for k in ("pangenome_genomes", "gene_families", "core_genes", "rarefaction_pool",
+                                         "alignment_bp", "small_core")}, {None})
+        text = dataset_html(d)
+        self.assertEqual(text.count("not recorded"), 5)
+        self.assertNotIn("Small core genome", text)
+        # The whole page still builds, with the summary above the tabs.
+        write_run(self.folder)
+        page = write_interactive_tree(self.folder).read_text()
+        self.assertLess(page.index('<section id="dataset"'), page.index('<div id="tabs"'))
+        self.assertIn("<b>8</b> genomes in the tree, <b>6</b> unique sequences", page)
+
+    def test_without_the_summary_file_the_alignment_s_gene_count_is_judged(self):
+        self.manifest(pool=64, genes=640)
+        d = dataset_summary(self.folder)
+        self.assertEqual((d["core_genes"], d["judged_core_genes"], d["judged_core_is"], d["small_core"]),
+                         (None, 640, "genes in the core alignment", True))
+        text = dataset_html(d)
+        self.assertIn("<b>640</b> core genes in the alignment", text)
+        self.assertIn("core threshold not recorded", text)
+        self.assertIn("640 genes in the core alignment, fewer than 1,000", text)
+
+    def test_alignment_length_falls_back_to_the_full_core_xml(self):
+        xml = self.folder / FULL_CORE_XML
+        xml.write_text('<ecosim><phylogeny size="200" length="2443692"><outgroup value="outgroup"/></phylogeny></ecosim>')
+        self.assertEqual(dataset_summary(self.folder, xml_path=xml)["alignment_bp"], 2443692)
+
+    def test_step_3_prints_the_counts_and_saves_them_for_runs_that_discard_the_tables(self):
+        results = write_pangenome(self.base / "output_roary", core=700, soft=65, ingroup=False)
+        dest = write_pangenome(self.base, rtab=False)  # core_gene_counts.csv is what step 3 has just written there
+        (dest / "summary_statistics.txt").unlink()   # ... and the run keeps no Panaroo table
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            counts = record_pangenome_counts(results, dest)
+        self.assertEqual((counts["genomes"], counts["gene_families"], counts["core_genes"], counts["ingroup_core_genes"]),
+                         (4, 3, 765, 2367))
+        log = said.getvalue()
+        self.assertIn("Dataset: 3 genomes in the pangenome (plus the outgroup); 3 gene families; "
+                      "765 core genes (in >= 95% of all 4 genomes; 2,367 in >= 95% of the ingroup alone).", log)
+        self.assertIn("WARNING: small core genome: 765 core genes, fewer than 1,000.", log)
+        self.assertEqual(json.loads((dest / "dataset_counts.json").read_text()), counts)
+        # The page reads the saved record where the tables are gone.
+        d = dataset_summary(self.folder)
+        self.assertEqual((d["pangenome_genomes"], d["gene_families"], d["core_genes"], d["small_core"]), (3, 3, 765, True))
+
+    def test_tables_that_are_empty_or_not_text_record_nothing_and_do_not_stop_step_3(self):
+        results = self.base / "output_roary"
+        results.mkdir()
+        for content in (b"", b"Gene\n", b"\xff\xfe\x00\x01"):
+            (results / "gene_presence_absence.Rtab").write_bytes(content)
+            (results / "summary_statistics.txt").write_bytes(content)
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(record_pangenome_counts(results, self.base / "pangenome"), {})
+        self.assertIn("Genomes in the pangenome: <span class=\"muted\">not recorded</span>",
+                      dataset_html(dataset_summary(self.folder)))
+
+    def test_a_large_core_prints_no_warning(self):
+        self.assertEqual(dataset_log({"genomes": 4, "outgroup": True, "gene_families": 9, "core_genes": 1000,
+                                      "core_threshold": 0.95}),
+                         ["Dataset: 3 genomes in the pangenome (plus the outgroup); 9 gene families; "
+                          "1,000 core genes (in >= 95% of all 4 genomes)."])
+        self.assertEqual(dataset_log({}), [])
+
+
+NEW_SUPPORT = ("ecotype,size,support_g1,support_g20,split_g1,split_g20,lumped_g1,lumped_g20,mixed_g1,mixed_g20,"
+               "pieces_g1,pieces_g20,jaccard_g1,jaccard_g20,members\n"
+               "1,2,0.0000,0.2500,1.0000,0.5000,0.0000,0.2500,0,0,2,2.5,0.5,0.6,a;b\n"
+               "2,1,0.5000,1.0000,0,0,0.5000,0,0,0,,,0.7,1,c\n3,2,0,0,1,1,0,0,0,0,2,2,0.5,0.5,d;e\n"
+               "4,1,0,0,0,0,1,1,0,0,,,0.3,0.3,c2\n")
+
+
+class ConfidenceOnThePageTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name) / "run" / "ecosim_output"
+        self.folder.mkdir(parents=True)
+
+    def row(self, data, eco):
+        return next(r for r in data["rows"] if r["eco"] == eco)
+
+    def test_banner_under_the_dataset_line_gives_the_level_and_the_reasons(self):
+        write_run(self.folder)
+        page = write_interactive_tree(self.folder).read_text()
+        self.assertLess(page.index('<section id="dataset"'), page.index('<section id="confidence"'))
+        self.assertLess(page.index('<section id="confidence"'), page.index('<div id="tabs"'))
+        banner = page[page.index('<section id="confidence"'):page.index('<div id="tabs"')]
+        # The fixture's result has no hill climb, which is a failed fit: the worst rule sets the level.
+        self.assertIn('class="conf-low"', banner)
+        self.assertIn('<span class="level">low</span>', banner)
+        self.assertIn("fit of the full-core run failed", banner)
+        self.assertIn("Not assessed by this run", banner)
+        self.assertIn("SH-like local support, not bootstrap", write_interactive_tree_with_support(self.folder))
+        data = tree_data(self.folder)
+        self.assertEqual(data["confidence"]["level"], "low")
+        self.assertIn("single EcoSim run", " ".join(data["confidence"]["reasons"]))
+
+    def test_each_ecotype_row_has_a_level_and_a_note_for_its_panel(self):
+        write_run(self.folder)
+        data = tree_data(self.folder)
+        first = self.row(data, 1)["conf"]
+        self.assertEqual(first["level"], "low")  # the samples recover it in 0% and 25%
+        self.assertIn("sample runs cut it the same way in 12%", first["note"])
+        self.assertEqual(self.row(data, 2)["conf"]["level"], "moderate")  # one unique sequence, 75% recovered
+        page = write_interactive_tree(self.folder).read_text()
+        self.assertIn("Confidence in this ecotype as a unit", page)
+
+    def test_methods_and_the_compare_tab_carry_a_note(self):
+        write_run(self.folder)
+        write_method(self.folder / "gmyc_membership.csv", "gmyc", dict(a=1, b=1, c=1, d=2, e=2, c2=2))
+        with contextlib.redirect_stdout(io.StringIO()):
+            data = tree_data(self.folder)
+        ecosim, gmyc = data["methods"]
+        self.assertIn("Confidence in these ecotypes as drawn: low", ecosim["conf"])
+        self.assertIn("Confidence: cannot say.", gmyc["conf"])
+        self.assertIn("the same rooted tree EcoSim was given, so agreement with EcoSim is partly built in", gmyc["conf"])
+        self.assertIn("GMYC reads the same tree as EcoSim", data["confidence"]["compare"])
+
+    def test_old_support_table_keeps_the_old_panel_sentence_and_has_no_outcomes(self):
+        write_run(self.folder)
+        data = tree_data(self.folder)
+        self.assertIsNone(self.row(data, 1)["outcomes"])
+        page = write_interactive_tree(self.folder).read_text()
+        self.assertIn("Recovered exactly in: ", page)  # still there, for rows without outcomes
+
+    def test_new_support_table_gives_the_outcomes_per_gene_count(self):
+        write_run(self.folder)
+        (self.folder / "ecotype_support.csv").write_text(NEW_SUPPORT)
+        data = tree_data(self.folder)
+        self.assertEqual(self.row(data, 1)["outcomes"],
+                         {"split": [1.0, 0.5], "lumped": [0.0, 0.25], "mixed": [0.0, 0.0], "pieces": [2.0, 2.5]})
+        self.assertEqual(self.row(data, 2)["outcomes"]["pieces"], [None, None])
+        self.assertEqual(self.row(data, 1)["support"], [0.0, 0.25])
+        page = write_interactive_tree(self.folder).read_text()
+        for text in ("-gene subsets: ${outcomeParts(r, c).join", "same ecotype in ${pct(r.support[c])}",
+                     "smaller ecotypes in ${pct(o.split[c])}", "merged into a larger ecotype in ${pct(o.lumped[c])}",
+                     "if (o.split[c] > 0)", "if (o.lumped[c] > 0)",  # zero parts are left out
+                     "Every subset's EcoSim run cuts the same full-core tree, so this measures how often a subset's "
+                     "run cut the tree at the same place"):
+            self.assertIn(text, page)
+        self.assertIn("merged it into a larger ecotype in 12%", self.row(data, 1)["conf"]["note"])
+
+    def test_a_page_is_still_written_when_the_assessment_fails(self):
+        from unittest import mock
+        write_run(self.folder)
+        with mock.patch("steps.confidence.assess", side_effect=RuntimeError("boom")), \
+                contextlib.redirect_stdout(io.StringIO()) as said:
+            page = write_interactive_tree(self.folder).read_text()
+        self.assertIn('"confidence": null', page)
+        self.assertIn("could not assess confidence", said.getvalue())
+        self.assertNotIn('<section id="confidence"', page)
+
+
+def write_interactive_tree_with_support(folder):
+    (folder / "full_core_tree_support.nwk").write_text(UNROOTED_SUPPORT_TREE)
+    return write_interactive_tree(folder).read_text()
 
 
 if __name__ == "__main__":

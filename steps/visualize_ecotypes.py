@@ -6,6 +6,10 @@ rarefaction replicate its own tree, and step 8 deletes the tree files after EcoS
 For the full core genome result it also draws two figures that add rarefaction
 support, the share of random gene samples that recovered each ecotype exactly:
 *_summary.png (one wedge per ecotype) and *_tracks.png (the whole tree with data tracks).
+The tree figure writes the tree builder's SH-like local support at its nodes (full_core_tree_support.nwk).
+
+Every figure of the result the run reports carries one line on how far to trust it, from
+steps/confidence.py (which also stores the line in the PNG, so a later run can tell a stale one).
 """
 import csv
 import math
@@ -18,6 +22,7 @@ import matplotlib
 matplotlib.use("Agg")  # headless (Modal containers have no display)
 import matplotlib.pyplot as plt
 from matplotlib import colors as mcolors
+from matplotlib import patheffects
 from matplotlib.collections import LineCollection
 from matplotlib.colors import LinearSegmentedColormap
 from matplotlib.patches import Patch, Polygon, Rectangle
@@ -28,14 +33,21 @@ try:
     from steps.parsing import (parse_ecosim_xml, load_clone_map, FULL_CORE_XML, WHOLE_CORE_LEVEL,
                                WHOLE_CORE_SUPPORT)
     from steps.download_outgroup import OUTGROUP_INFO, outgroup_label as read_outgroup_label
+    from steps.reroot_tree import read_branch_support, SUPPORT_WEAK, SUPPORT_STRONG
+    from steps import confidence
 except ImportError:  # run as a script: python steps/visualize_ecotypes.py
     from parsing import parse_ecosim_xml, load_clone_map, FULL_CORE_XML, WHOLE_CORE_LEVEL, WHOLE_CORE_SUPPORT
     from download_outgroup import OUTGROUP_INFO, outgroup_label as read_outgroup_label
+    from reroot_tree import read_branch_support, SUPPORT_WEAK, SUPPORT_STRONG
+    import confidence
 
 OUTGROUP_COLOR = "#000000"
 SINGLETON_COLOR = "#8c8c8c"
 UNASSIGNED_COLOR = "#d0d0d0"
+SUPPORT_TREE = "full_core_tree_support.nwk"
+SUPPORT_COLORS = ("#1b7837", "#b35806", "#c51b29")  # strong, moderate, weak: the interactive tree's
 _GENE_COUNT_RE = re.compile(r"_g(\d+)_t(\d+)")
+CAPTION_STYLE = dict(fontsize=8, color="#52514e")
 # Step 9's table of the number of ecotypes each rarefaction replicate gave, and the figures drawn from it.
 COUNTS_CSV = "rarefaction_counts.csv"
 # What step 9 makes that table from on the one tree: the replicates step 8 stored (STORE in
@@ -50,6 +62,15 @@ COUNTS_FIGURE_MAX_WIDTH = 20.0
 LEAST_BAR_HEIGHT = 1.0
 LEAST_BAR_GAP = 0.75
 METHOD_NAMES = {"ecosim": "Ecotype Simulation", "med": "Minimum Entropy Decomposition", "fastbaps": "fastbaps"}
+
+
+def _save(fig, out_png, caption=None, **kwargs):
+    """Save a figure; a confidence caption is also stored in the PNG (confidence.PNG_KEY)."""
+    os.makedirs(os.path.dirname(os.path.abspath(out_png)), exist_ok=True)
+    if caption and str(out_png).lower().endswith(".png"):
+        kwargs["metadata"] = {confidence.PNG_KEY: caption}
+    fig.savefig(out_png, dpi=150, **kwargs)
+    plt.close(fig)
 
 
 def _ecotype_palette(n):
@@ -79,7 +100,7 @@ def _ecotypes_text(n):
     return f"{n} ecotype" + ("" if n == 1 else "s")
 
 
-def plot_ecotype_pie(xml_path, out_png, clone_map_path=None):
+def plot_ecotype_pie(xml_path, out_png, clone_map_path=None, caption=None):
     """
     Pie chart of how the genomes split into ecotypes, colored like the tree plot.
 
@@ -115,14 +136,42 @@ def plot_ecotype_pie(xml_path, out_png, clone_map_path=None):
     ax.set_title(f"{result['file']}: {_ecotypes_text(len(result['ecotypes']))}, {total} genomes")
     ax.legend(labels, loc="center left", bbox_to_anchor=(1.0, 0.5), frameon=False, fontsize=8,
               title="Ecotype (genomes)")
-    os.makedirs(os.path.dirname(os.path.abspath(out_png)), exist_ok=True)
-    fig.savefig(out_png, dpi=150, bbox_inches="tight")
-    plt.close(fig)
+    if caption:  # one line under the pie, on how far to trust the ecotypes it counts
+        ax.annotate(caption, (0.5, 0), xycoords="axes fraction", xytext=(0, -6), textcoords="offset points",
+                    ha="center", va="top", **CAPTION_STYLE)
+    _save(fig, out_png, caption, bbox_inches="tight")
     return True
 
 
+def _draw_node_support(ax, tree, node_support):
+    """Write each internal node's SH-like support beside it, at the place Phylo.draw put the node."""
+    depths = tree.depths()
+    if not max(depths.values()):
+        depths = tree.depths(unit_branch_lengths=True)
+    rows = {tip: i for i, tip in enumerate(tree.get_terminals(), start=1)}
+    for clade in tree.find_clades(order="postorder"):
+        if clade not in rows:
+            rows[clade] = (rows[clade.clades[0]] + rows[clade.clades[-1]]) / 2
+    # Weakest first, and a value that would sit on one already written is left out: on a crowded tree the
+    # doubtful branches are the ones worth reading, and the interactive tree has every value.
+    placed, w, h = [], 13, 6  # a label's box in points
+    to_points = 72 / ax.figure.dpi
+    for clade, value in sorted(node_support.items(), key=lambda item: item[1]):
+        kind = 0 if value >= SUPPORT_STRONG else 1 if value >= SUPPORT_WEAK else 2
+        px, py = ax.transData.transform((depths[clade], rows[clade])) * to_points
+        if any(abs(px - qx) < w and abs(py - qy) < h for qx, qy in placed):
+            continue
+        placed.append((px, py))
+        ax.annotate(f"{value:.2f}", (depths[clade], rows[clade]), xytext=(-1.5, 1), textcoords="offset points",
+                    ha="right", va="bottom", fontsize=4.5, color=SUPPORT_COLORS[kind],
+                    fontweight="bold" if kind == 2 else "normal", zorder=5,
+                    # a white edge: the value often lies across a branch, which would strike it through
+                    path_effects=[patheffects.withStroke(linewidth=1.1, foreground="white")])
+    return len(placed)
+
+
 def plot_ecotype_tree(xml_path, out_png, tree_path=None, clone_map_path=None, itol_path=None,
-                      outgroup_label=None):
+                      outgroup_label=None, support_tree_path=None, caption=None):
     """
     Draw the phylogeny with each EcoSim ecotype colored.
 
@@ -132,6 +181,9 @@ def plot_ecotype_tree(xml_path, out_png, tree_path=None, clone_map_path=None, it
     the ecotype number and how many clones were collapsed into the leaf.
     outgroup_label (e.g. "Listeria innocua ATCC 33090 (GCF_028596125.1)") names the
     outgroup tip and legend entry; the pipeline renames that genome to plain "outgroup".
+    support_tree_path is the tree builder's unrooted tree with SH-like local support values
+    (full_core_tree_support.nwk); each is written at the node below its branch, found by bipartition.
+    caption: one line on how far to trust the ecotypes drawn, written under the axis.
     """
     result = parse_ecosim_xml(xml_path)
     if result is None:
@@ -142,6 +194,11 @@ def plot_ecotype_tree(xml_path, out_png, tree_path=None, clone_map_path=None, it
         tree = Phylo.read(StringIO(result["tree"]), "newick")
     else:
         raise ValueError(f"No tree in {result['file']} and no tree_path given.")
+
+    # Only the full core result is sure to be drawn on the tree the values were computed for.
+    node_support = read_branch_support(
+        tree, support_tree_path,
+        same_topology=bool(tree_path) or os.path.basename(xml_path) != FULL_CORE_XML) if support_tree_path else {}
 
     clone_map = load_clone_map(clone_map_path)
     leaves = {leaf.name: leaf for leaf in tree.get_terminals()}
@@ -201,7 +258,12 @@ def plot_ecotype_tree(xml_path, out_png, tree_path=None, clone_map_path=None, it
     Phylo.draw(tree, axes=ax, do_show=False, show_confidence=False,
                label_func=label_for, label_colors=label_colors)
     ax.set_title(f"{result['file']}: {_ecotypes_text(len(result['ecotypes']))} "
-                 f"(npop={result['npop']}), {len(leaves)} leaves")
+                 f"(npop={result['npop']}), {len(leaves)} leaves"
+                 + (f"\nNode values: SH-like local support, 0 to 1 (not bootstrap percentages)\n"
+                    f"green \u2265 {SUPPORT_STRONG}, orange {SUPPORT_WEAK} to < {SUPPORT_STRONG}, red < {SUPPORT_WEAK}; "
+                    f"overlapping values left out"
+                    if node_support else ""), **({"fontsize": 10} if node_support else {}))
+    _draw_node_support(ax, tree, node_support)
     ax.set_ylabel("")
     ax.set_yticks([])
     for side in ("top", "right", "left"):
@@ -216,10 +278,11 @@ def plot_ecotype_tree(xml_path, out_png, tree_path=None, clone_map_path=None, it
     # Below the figure: tip labels run past the axes and would overlap a legend on the right.
     fig.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.5, 0.0),
                ncol=min(5, len(handles)), frameon=False, fontsize=8, title="Ecotype (unique seqs)")
+    if caption:  # under the axis label and above the legend, which hangs below the figure
+        ax.annotate(caption, (0, 0), xycoords="axes fraction", xytext=(0, -34), textcoords="offset points",
+                    ha="left", va="top", **CAPTION_STYLE)
 
-    os.makedirs(os.path.dirname(os.path.abspath(out_png)), exist_ok=True)
-    fig.savefig(out_png, dpi=150, bbox_inches="tight")
-    plt.close(fig)
+    _save(fig, out_png, caption, bbox_inches="tight")
 
     if itol_path:
         with open(itol_path, "w") as handle:
@@ -391,7 +454,7 @@ def _support_figure_data(xml_path, clone_map_path):
             "clone_map": clone_map, "ecotype_of": ecotype_of, "genomes": genomes, "unique": unique}
 
 
-def _support_titles(fig, data, outgroup_label, what):
+def _support_titles(fig, data, outgroup_label, what, caption=None):
     height = fig.get_figheight()
     title = (f"{_ecotypes_text(len(data['result']['ecotypes']))}, {sum(data['genomes'].values())} genomes "
              f"(full core genome)")
@@ -399,9 +462,15 @@ def _support_titles(fig, data, outgroup_label, what):
     root = outgroup_label or data["result"]["outgroup"] or "outgroup"  # unlabelled: the root leaf's own name
     fig.text(0.015, 1 - 0.42 / height, f"{what}  Rooted with outgroup {root}; "
              "outgroup branch not drawn.", ha="left", va="top", fontsize=9, color=MIXED_COLOR)
+    if caption:
+        # How far to trust the figure (steps/confidence.py), under the line below the title. It takes no room of
+        # its own: confidence.py wraps it short enough to stay left of the support columns' header. Written on
+        # the tree's axes, as the tree and pie figures write theirs; the figure's own texts are the two above.
+        fig.axes[0].annotate(caption, (0.015, 1 - 0.63 / height), xycoords="figure fraction", ha="left", va="top",
+                             fontsize=8.5, color=MIXED_COLOR, linespacing=1.35)
 
 
-def plot_ecotype_summary(xml_path, out_png, rarefaction, clone_map_path=None, outgroup_label=None):
+def plot_ecotype_summary(xml_path, out_png, rarefaction, clone_map_path=None, outgroup_label=None, caption=None):
     """
     One wedge per ecotype (height scaled to its distinct genomes) beside its rarefaction support.
     A compact view of the full-core result for talks; an ecotype that is split across the tree
@@ -512,14 +581,13 @@ def plot_ecotype_summary(xml_path, out_png, rarefaction, clone_map_path=None, ou
     for spine in grid.spines.values():
         spine.set_visible(False)
 
-    _support_titles(fig, data, outgroup_label, "One wedge per ecotype, its height scaled to distinct genomes.")
-    os.makedirs(os.path.dirname(os.path.abspath(out_png)), exist_ok=True)
-    fig.savefig(out_png, dpi=150)
-    plt.close(fig)
+    _support_titles(fig, data, outgroup_label, "One wedge per ecotype, its height scaled to distinct genomes.",
+                    caption)
+    _save(fig, out_png, caption)
     return True
 
 
-def plot_ecotype_tracks(xml_path, out_png, rarefaction, clone_map_path=None, outgroup_label=None):
+def plot_ecotype_tracks(xml_path, out_png, rarefaction, clone_map_path=None, outgroup_label=None, caption=None):
     """
     The whole tree without tip names, beside tracks for ecotype, clones collapsed into each tip and
     rarefaction support. A paper-style figure; genome names are in ecotype_membership.csv.
@@ -609,10 +677,9 @@ def plot_ecotype_tracks(xml_path, out_png, rarefaction, clone_map_path=None, out
     bar_axis.ax.tick_params(labelsize=8, colors=MIXED_COLOR, length=0)
     bar_axis.outline.set_visible(False)
 
-    _support_titles(fig, data, outgroup_label, "Tree with data tracks; genome names are in ecotype_membership.csv.")
-    os.makedirs(os.path.dirname(os.path.abspath(out_png)), exist_ok=True)
-    fig.savefig(out_png, dpi=150)
-    plt.close(fig)
+    _support_titles(fig, data, outgroup_label, "Tree with data tracks; genome names are in ecotype_membership.csv.",
+                    caption)
+    _save(fig, out_png, caption)
     return True
 
 
@@ -836,6 +903,9 @@ def plot_folder(ecosim_dir, output_dir, clone_map_path=None, gene_count="max", t
     (the species folder's outgroup.json).
     For the full core genome result, when step 9 wrote ecotype_support.csv, summary and
     tracks add *_summary.png and *_tracks.png, which show each ecotype's rarefaction support.
+    The trees write the SH-like support of full_core_tree_support.nwk at their nodes, where the folder has it.
+    The figures of the result the run reports carry steps/confidence.py's line on how far to trust them;
+    those of another result (a single rarefaction replicate) say that confidence is not assessed for it.
 
     gene_count="max" plots the full core genome result when there is one, otherwise
     the replicates with the most genes (the best-resolved demarcations); an int
@@ -873,27 +943,36 @@ def plot_folder(ecosim_dir, output_dir, clone_map_path=None, gene_count="max", t
             except Exception as e:
                 print(f"❌ Failed to plot the rarefaction counts of {method['method']}: {e}")
 
+    # One line per figure on how far to trust it, for the result the run reports; a single sample says so.
+    captions, assessed = confidence.figure_captions(ecosim_dir) if xml_files else ({}, None)
+
     plotted = 0
     for xml_file in xml_files:
         stem = os.path.splitext(os.path.basename(xml_file))[0]
         try:
             ok = True
             label = outgroup_label or _downloaded_outgroup_label(xml_file, outgroup_info)
+            caption = (captions.get if os.path.basename(xml_file) == assessed
+                       else lambda kind: confidence.REPLICATE_CAPTION if assessed else None)
             if trees:
                 ok = plot_ecotype_tree(xml_file, os.path.join(output_dir, f"{stem}.png"),
                                        clone_map_path=clone_map_path,
                                        itol_path=os.path.join(output_dir, f"{stem}_itol_colors.txt"),
-                                       outgroup_label=label)
+                                       outgroup_label=label,
+                                       support_tree_path=os.path.join(ecosim_dir, SUPPORT_TREE),
+                                       caption=caption("tree"))
             if pies:
                 ok = plot_ecotype_pie(xml_file, os.path.join(output_dir, f"{stem}_pie.png"),
-                                      clone_map_path=clone_map_path) and ok
+                                      clone_map_path=clone_map_path, caption=caption("pie")) and ok
             if rarefaction and xml_file == full_core:
                 if summary:
                     ok = plot_ecotype_summary(xml_file, os.path.join(output_dir, f"{stem}_summary.png"), rarefaction,
-                                              clone_map_path=clone_map_path, outgroup_label=label) and ok
+                                              clone_map_path=clone_map_path, outgroup_label=label,
+                                              caption=caption("summary")) and ok
                 if tracks:
                     ok = plot_ecotype_tracks(xml_file, os.path.join(output_dir, f"{stem}_tracks.png"), rarefaction,
-                                             clone_map_path=clone_map_path, outgroup_label=label) and ok
+                                             clone_map_path=clone_map_path, outgroup_label=label,
+                                             caption=caption("tracks")) and ok
             plotted += ok
         except Exception as e:
             print(f"❌ Failed to plot {os.path.basename(xml_file)}: {e}")
@@ -936,21 +1015,26 @@ if __name__ == "__main__":
         print(f"Saved {n} plot(s) to {output}")
     else:
         og_label = args.outgroup_label or _downloaded_outgroup_label(args.input, og_info)
+        captions, assessed = confidence.figure_captions(folder)
+        if os.path.basename(args.input) != assessed:
+            captions = dict.fromkeys(captions, confidence.REPLICATE_CAPTION)
         out_png = output if output.endswith(".png") else os.path.join(
             output, os.path.splitext(os.path.basename(args.input))[0] + ".png")
         if not args.no_trees:
             plot_ecotype_tree(args.input, out_png, args.tree, clone_map,
                               itol_path=os.path.splitext(out_png)[0] + "_itol_colors.txt",
-                              outgroup_label=og_label)
+                              outgroup_label=og_label, support_tree_path=os.path.join(folder, SUPPORT_TREE),
+                              caption=None if args.tree else captions.get("tree"))
             print(f"Saved {out_png}")
         if not args.no_pies:
             pie_png = os.path.splitext(out_png)[0] + "_pie.png"
-            plot_ecotype_pie(args.input, pie_png, clone_map)
+            plot_ecotype_pie(args.input, pie_png, clone_map, caption=captions.get("pie"))
             print(f"Saved {pie_png}")
         support = load_rarefaction_support(folder) if os.path.basename(args.input) == FULL_CORE_XML else None
         for flag, suffix, plot in ((args.no_summary, "_summary.png", plot_ecotype_summary),
                                    (args.no_tracks, "_tracks.png", plot_ecotype_tracks)):
             if support and not flag:
                 extra_png = os.path.splitext(out_png)[0] + suffix
-                plot(args.input, extra_png, support, clone_map, outgroup_label=og_label)
+                plot(args.input, extra_png, support, clone_map, outgroup_label=og_label,
+                     caption=captions.get(suffix[1:-len(".png")]))
                 print(f"Saved {extra_png}")

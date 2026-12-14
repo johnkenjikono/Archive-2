@@ -75,6 +75,80 @@ def format_elapsed(seconds: float) -> str:
     return f"{s // 3600}:{s % 3600 // 60:02d}:{s % 60:02d}"
 
 
+# The line pipeline.py prints as each step ends (steps/timing.py timing_line): change both together.
+#   ⏱  Step 5 (Build full core tree) took 12m 04s
+#   ⏱  Step 8 (EcoSim) failed after 1h 02m 03s
+#   ⏱  Step 8/g20 (EcoSim, 20 genes) took 10m 00s [20 runs, mean 30s]
+_TIMING_LINE = re.compile(r"^⏱\s+Step (\S+) \((.*)\) (took|failed after) (.+?)(?: \[(\d+) runs?, mean (.+)\])?$")
+_DURATION = re.compile(r"^(?:(\d+)h )?(?:(\d+)m )?(\d+(?:\.\d+)?)s$")
+_BATCH_ROW = re.compile(r"^Row \d+: (.+)$")
+
+
+@dataclass(frozen=True)
+class StepTiming:
+    """One finished step, as its timing line in the log gives it."""
+    step: str            # "5", "4b", "niche"; "8/g20" for a gene count within step 8
+    label: str
+    seconds: float
+    failed: bool = False
+    runs: int | None = None           # only for a gene count within a step
+    mean_seconds: float | None = None
+
+    @property
+    def is_detail(self) -> bool:
+        return "/" in self.step
+
+
+def parse_duration(text: str) -> float | None:
+    """Seconds in a duration as the pipeline prints it: 3.2s, 42s, 12m 04s, 1h 02m 03s."""
+    m = _DURATION.match(text.strip())
+    if not m:
+        return None
+    return int(m.group(1) or 0) * 3600 + int(m.group(2) or 0) * 60 + float(m.group(3))
+
+
+def format_duration(seconds: float) -> str:
+    """The same form back, for the step that is still running."""
+    s = int(seconds)
+    if s < 60:
+        return f"{s}s"
+    if s < 3600:
+        return f"{s // 60}m {s % 60:02d}s"
+    return f"{s // 3600}h {s % 3600 // 60:02d}m {s % 60:02d}s"
+
+
+def parse_timing_line(line: str) -> StepTiming | None:
+    """The step a log line reports the time of, or None for any other line."""
+    m = _TIMING_LINE.match(line.strip())
+    if not m:
+        return None
+    seconds = parse_duration(m.group(4))
+    if seconds is None:
+        return None
+    return StepTiming(step=m.group(1), label=m.group(2), seconds=seconds, failed=m.group(3) != "took",
+                      runs=int(m.group(5)) if m.group(5) else None,
+                      mean_seconds=parse_duration(m.group(6)) if m.group(6) else None)
+
+
+def timing_entry(line: str) -> str | None:
+    """What a log line adds to the window's list of step times, if anything: a finished step with its
+    duration, a gene count within it (indented), or the species a CSV batch has moved on to."""
+    if parse_timing_line(line) is None:
+        row = _BATCH_ROW.match(line.strip())
+        return f"— {row.group(1)} —" if row else None
+    step, label, verb, duration, runs, mean = _TIMING_LINE.match(line.strip()).groups()
+    if "/" in step:
+        return f"      {label}: {duration}" + (f" ({runs} run{'' if runs == '1' else 's'}, mean {mean})" if runs else "")
+    return f"{step} · {label}: {duration}" + ("" if verb == "took" else "  (failed)")
+
+
+def progress_status(step_text: str, done: int, total: int, step_seconds: float, elapsed_seconds: float) -> str:
+    """The status line of a run in progress: the step, its item count if it reports one, how long this
+    step has been running and how long the whole run has."""
+    count = f" · {done}/{total}" if total else ""
+    return f"{step_text}{count}  ·  step {format_duration(step_seconds)}  ·  {format_elapsed(elapsed_seconds)} elapsed"
+
+
 # Only Bakta (genomes) and EcoSim (replicates) announce a total and print one line per item;
 # other steps get an indeterminate bar. Matches print()s in pipeline.py and steps/run_ecosim.py.
 _PROGRESS_TOTAL = re.compile(r"Found (\d+) FASTA file(?:s to process|\(s\) in)")
@@ -177,6 +251,7 @@ class FormValues:
     papers: bool = False
     niche: bool = False
     gene_content: bool = False
+    split_gene_content: bool = False
     gmyc: bool = False
     med: bool = False
     adaptml: bool = False
@@ -260,7 +335,7 @@ def build_command(values: FormValues, python_exe: str, pipeline_py: Path) -> lis
         argv.extend(["--replicates", str(values.replicates)])
     if values.clone_threshold != 1e-5:
         argv.extend(["--clone-threshold", f"{values.clone_threshold:g}"])
-    for flag in ("ani", "papers", "niche", "gene_content") + DELIMITATION_FLAGS:
+    for flag in ("ani", "papers", "niche", "gene_content", "split_gene_content") + DELIMITATION_FLAGS:
         if getattr(values, flag):
             argv.append("--" + flag.replace("_", "-"))
     return argv
@@ -505,6 +580,7 @@ def main() -> None:
             self._started_at = 0.0
             self._step_text = ""
             self._step = 0
+            self._step_started_at = 0.0  # when the step now running began, as far as the log shows
             self._total = self._done = 0  # items in the current step, when it reports a count
             self._build()
             self.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -554,6 +630,7 @@ def main() -> None:
             self.papers_var = tk.BooleanVar(value=False)
             self.niche_var = tk.BooleanVar(value=False)
             self.gene_content_var = tk.BooleanVar(value=False)
+            self.split_gene_content_var = tk.BooleanVar(value=False)
             self.delim_vars = {name: tk.BooleanVar(value=False) for name in DELIMITATION}
             self.status_var = tk.StringVar(value="Ready.")
             self.input_fasta_var = tk.StringVar()
@@ -677,6 +754,12 @@ def main() -> None:
             ).grid(row=2, column=0, columnspan=2, sticky="w", padx=4, pady=2)
             self._row(analysis, 3, "Replicates per gene count", self.replicates_var)
             self._row(analysis, 4, "Clone threshold (divergence)", self.clone_threshold_var)
+            self._track(
+                ttk.Checkbutton(analysis, text="Split by gene content: genomes carrying under 90% of the main group's "
+                                               "core genes leave the run; groups of 4 or more are run on their own "
+                                               "(step 3)",
+                                variable=self.split_gene_content_var)
+            ).grid(row=5, column=0, columnspan=2, sticky="w", padx=4, pady=2)
 
             extras = ttk.LabelFrame(self.advanced_frame, text="Extra analyses (after step 10)")
             extras.pack(fill="x", pady=6)
@@ -720,6 +803,16 @@ def main() -> None:
             ttk.Label(btns, textvariable=self.status_var).pack(side="left", padx=12)
             self.progress = ttk.Progressbar(run, mode="determinate")
             self.progress.pack(fill="x", padx=4)
+            # Finished steps with how long each took, from the pipeline's own timing lines (also in
+            # step_timings.csv in the species folder). The running step's time is in the status line.
+            times_box = ttk.Frame(run)
+            times_box.pack(fill="x", padx=4, pady=(4, 0))
+            ttk.Label(times_box, text="Step times").pack(side="left", anchor="n", padx=(0, 6))
+            self.times_list = tk.Listbox(times_box, height=4, activestyle="none", exportselection=False)
+            times_scroll = ttk.Scrollbar(times_box, command=self.times_list.yview)
+            self.times_list.configure(yscrollcommand=times_scroll.set)
+            times_scroll.pack(side="right", fill="y")
+            self.times_list.pack(side="left", fill="x", expand=True)
             log_box = ttk.Frame(run)
             log_box.pack(fill="both", expand=True, padx=4, pady=4)
             # Shorter on small screens so the window fits; the log grows if the window is enlarged.
@@ -784,6 +877,7 @@ def main() -> None:
                 papers=bool(self.papers_var.get()),
                 niche=bool(self.niche_var.get()),
                 gene_content=bool(self.gene_content_var.get()),
+                split_gene_content=bool(self.split_gene_content_var.get()),
                 **{name: bool(var.get()) for name, var in self.delim_vars.items()},
             )
 
@@ -804,6 +898,8 @@ def main() -> None:
             self._started_at = time.time()
             self._step_text = status
             self._step = 0
+            self._step_started_at = self._started_at
+            self.times_list.delete(0, "end")
             self._total = self._done = 0
             self.open_btn.configure(state="disabled")
             self.tree_btn.configure(state="disabled")
@@ -813,7 +909,15 @@ def main() -> None:
             step = step_from_line(line)
             if step and step != self._step:
                 self._step, self._total = step, 0
+                self._step_started_at = time.time()
                 self._step_text = f"Step {step} of {LAST_STEP} · {STEP_NAMES[step]}"
+            entry = timing_entry(line)
+            if entry:
+                self.times_list.insert("end", entry)
+                self.times_list.see("end")
+                timing = parse_timing_line(line)
+                if timing and not timing.is_detail:
+                    self._step_started_at = time.time()  # a step ended, so what runs now began here
             total = progress_total(line)
             count = progress_count(line)
             if total:
@@ -824,18 +928,20 @@ def main() -> None:
                 self._done = min(self._done + 1, self._total)
 
         def _show_progress(self) -> None:
-            elapsed = format_elapsed(time.time() - self._started_at)
+            now = time.time()
+            status = progress_status(self._step_text, self._done, self._total,
+                                     now - self._step_started_at, now - self._started_at)
             if self._total:
                 if str(self.progress.cget("mode")) != "determinate":
                     self.progress.stop()
                     self.progress.configure(mode="determinate")
                 self.progress.configure(maximum=self._total, value=self._done)
-                self.status_var.set(f"{self._step_text} · {self._done}/{self._total}  ·  {elapsed} elapsed")
+                self.status_var.set(status)
             else:
                 if str(self.progress.cget("mode")) != "indeterminate":
                     self.progress.configure(mode="indeterminate")
                     self.progress.start(15)
-                self.status_var.set(f"{self._step_text}  ·  {elapsed} elapsed")
+                self.status_var.set(status)
 
         def _finish(self, status: str, success: bool = False) -> None:
             self.progress.stop()

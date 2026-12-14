@@ -56,9 +56,15 @@ from steps.niche_metadata import run_niche_analysis, NICHE_TABLES
 from steps.dotenv import load_dotenv
 from steps.ani import run_fastani, summarize_ani
 from steps.papers import run_paper_lookup
-from steps.interactive_tree import write_interactive_tree
+from steps.interactive_tree import write_interactive_tree, record_pangenome_counts
+from steps.confidence import note_confidence, clear_confidence
 from steps.delimitation import (run_treecluster, run_mptp, run_fastbaps, fastbaps_rarefaction, run_poppunk, run_popcogent,
                                 treecluster_thresholds, find_memberships, clear_treecluster, POPCOGENT_VARIABLES)
+from steps.timing import StepTimer, TIMINGS_FILE, NUMBERED_STEPS, RESUMED, FAILED
+from steps.gene_content_split import (recorded_main_group, split_by_gene_content, launch_split_runs,
+                                      check_split_request, forget_recorded_split,
+                                      DEFAULT_THRESHOLD as GENE_CONTENT_THRESHOLD, MEASURES as GENE_CONTENT_MEASURES,
+                                      LINKAGES as GENE_CONTENT_LINKAGES)
 
 # Falls back to the bundled tools/ecosim.jar / tools/ dir (where bin/ lives) when env vars are unset.
 ECOSIM_JAR = _resolve_ecosim_jar()
@@ -496,6 +502,11 @@ def _remove_earlier_ecotypes(ecosim_out_dir, plots_out_dir, results=True):
     # results. Only --niche rewrites its tables, and only --ani and --gene-content theirs.
     names = ["rarefaction_comparison.csv", "rarefaction_by_gene_count.csv", "ecotype_support.csv",
              BOOTSTRAP_TABLE, COUNTS_TABLE, STORE, *NICHE_TABLES, *ADD_ON_TABLES]
+    # The tables of --niche's climb up the tree and of --subtree-ecosim compare with the ecotypes replaced here;
+    # the per-node results in subtree_ecosim/ stay, they depend on the tree alone and are reused.
+    names += [p.name for pattern in ("habitat_tree_*", "subtree_ecosim_*")
+              for p in Path(ecosim_out_dir).glob(pattern) if p.is_file()]
+    clear_confidence(ecosim_out_dir)  # CONFIDENCE.md and its columns describe the results replaced here
     if results:
         # If the new run ends without a result, the folder must not show the old one. The summary goes with
         # the result files: step 9 takes a summary without a result file for a finished run's (see there).
@@ -508,6 +519,11 @@ def _remove_earlier_ecotypes(ecosim_out_dir, plots_out_dir, results=True):
     # Figures are named after the result they draw, so step 10 only overwrites those this run draws again.
     # Cleared here, not at step 10: a re-plot after --discard ecosim_xml has nothing to redraw them from.
     _cleanup(plots_out_dir, "plots from an earlier run")
+
+def _has_results(ecosim_out_dir):
+    """Whether the EcoSim output folder holds a result file. Without one (--discard ecosim_xml, then a start at
+    step 9 or 10) step 9 leaves the tables as they are, and the confidence notes on them stay with them."""
+    return bool(glob.glob(os.path.join(glob.escape(str(ecosim_out_dir)), "*_results.xml")))
 
 def _draws_without_a_tree(fasta_dir, tree_dir):
     """The rarefaction FASTAs for which run_ecosim_batch finds no tree in tree_dir, by name."""
@@ -616,8 +632,9 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
                       keep=None, full_core=True, gene_counts=None, replicates=DEFAULT_REPLICATES, each_gene=False,
                       stop_step=10, mask_recombination=False, shared_tree=None, sample_size=None, seed=42,
                       gmyc=False, med=False, treecluster=None, mptp=False, fastbaps=False, step_done=None,
-                      double_precision=True, rarefaction_fit=None):
-    """sample_size: after collapsing clones, randomly trim to this many representatives (None keeps them all,
+                      double_precision=True, rarefaction_fit=None, timer=None):
+    """timer: the run's StepTimer (steps/timing.py); each step marks its start on it. None: nothing is timed.
+    sample_size: after collapsing clones, randomly trim to this many representatives (None keeps them all,
     up to the TREE_SEQ_CAP sequences that a run going on to EcoSim is held to).
     seed: for that trim, for the rarefaction's gene subsets and for the choice of the species' demarcation.
     rarefaction_fit: on the shared tree, "each" fits every rarefaction replicate anew and "once" fits the
@@ -632,6 +649,7 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
     floor under every branch, as runs before this option did)."""
     keep = DEFAULT_KEEP if keep is None else keep
     step_done = step_done or (lambda step, **settled: None)
+    timer = timer or StepTimer(quiet=True)
     # Steps 8-10 only read files under base_dir; the alignment path just names them.
     if start_step <= 7 and not os.path.exists(input_fasta):
         print(f" Error: Input fasta '{input_fasta}' does not exist.")
@@ -824,6 +842,7 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
 
     # --- Step 4: Move largest numeric outgroup to top ---
     if start_step <= 4:
+        timer.start("4")
         print(f"--- 4. Placing outgroup at the top ---")
         moved_ok = move_largest_numeric_to_top(input_fasta, sorted_fasta, target_id=outgroup_id)
         if not moved_ok:
@@ -832,6 +851,7 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
             sys.exit(1)
         # In place: make_trees_batch builds a tree for every .fasta in temp_tree_rdy.
         if dedup:
+            timer.start("4b")
             print(f"--- 4b. Collapsing clones (per-site divergence <= {clone_threshold:g}) ---")
             if collapse_identical_sequences(sorted_fasta, sorted_fasta, clone_map_path, outgroup_id,
                                             threshold=clone_threshold) is None:
@@ -846,6 +866,7 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
         if tree_cap is not None:
             limits.append((tree_cap - 1, "the tree step's limit of"))
         if limits:
+            timer.start("4c")
             size, limit = min(limits)
             trim_representatives(sorted_fasta, clone_map_path, size, outgroup_id, seed, limit=limit)
         # Steps 5 and 7b reuse cached trees whose leaves match, and masking changes the
@@ -855,6 +876,7 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
             for cached in (unrooted_tree, temp_rare_trees, rarefaction_tree_dir):
                 _cleanup(cached, f"cached tree(s) built on the {'masked' if was_masked else 'unmasked'} alignment")
         if mask_recombination:
+            timer.start("4d")
             print("--- 4d. Masking recombinant regions with Gubbins ---")
             if mask_recombinant_regions(sorted_fasta, gene_header, presence_csv, ecosim_out_dir,
                                         os.path.join(base_dir, f"pipeline_temp_{species_name}", "gubbins"),
@@ -880,12 +902,14 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
         elif mask_recombination:
             print("Warning: --mask-recombination is applied in step 4, and the existing sorted FASTA was not "
                   "masked. Start at step 4 to mask it.", file=sys.stderr)
+    timer.stop()
     # Early stops keep pipeline_temp_*/ (sorted FASTA, unrooted tree) so the run can resume.
     if _stopped_after(4, stop_step):
         return
 
     # --- Step 5: Run FastTree ---
     if start_step <= 5:
+        timer.start("5")
         _drop_stale_trees(sorted_fasta, [unrooted_tree], "full-alignment tree", cap=tree_cap)
         # The same leaf names can carry other sequences (another outgroup genome, a re-run Panaroo), so a
         # cached tree is reused only for the sorted FASTA it was built from, as run_gubbins reuses its results.
@@ -900,6 +924,7 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
                 _cleanup(cached, f"cached tree(s) not built in {wanted} precision")
         if os.path.exists(unrooted_tree) and os.path.getsize(unrooted_tree) > 0:
             print(f"\n--- Skipping Step 5: Existing tree found for {species_name} ---")
+            timer.set_status(RESUMED)  # the time of the run that built the tree stays in step_timings.csv
         else:
             print(f"\n--- 5. Building unrooted tree using FastTree ---")
             make_trees_batch(final_folder=temp_tree_rdy, tree_folder=temp_trees_final, threads=threads,
@@ -913,11 +938,13 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
         step_done(5)
     else:
         print("\n--- Skipping Step 5: Using existing unrooted tree ---")
+    timer.stop()
     if _stopped_after(5, stop_step):
         return
 
     # --- Step 6: Reroot Tree ---
     if start_step <= 6:
+        timer.start("6")
         print(f"\n--- 6. Rerooting tree using outgroup ---")
         rerooted_ok = reroot_tree_by_first_fasta(
             sorted_fasta,
@@ -946,20 +973,24 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
                 ("mPTP", mptp, lambda: run_mptp(rerooted_tree, delim_dir, og, clone_map_path)),
                 ("fastbaps", fastbaps, lambda: run_fastbaps(sorted_fasta, delim_dir, og, clone_map_path))):
             if enabled:
+                timer.start(name.split()[0].lower())  # treecluster (its thresholds together), mptp, fastbaps
                 print(f"\n--- 6b. {name} ---")
                 try:
                     os.makedirs(delim_dir, exist_ok=True)
                     run()
                 except Exception as exc:
+                    timer.set_status(FAILED)
                     print(f"Warning: {name} failed: {exc}", file=sys.stderr)
         step_done(6)
 
+    timer.stop()
     if _stopped_after(6, stop_step):
         print(f"Rooted tree: {rerooted_tree}\nUnrooted tree with support values: {support_tree}")
         return
 
     # --- Step 7: Rarefaction Fasta Creation ---
     if start_step <= 7:
+        timer.start("7")
         print("\n--- 7. Drawing the rarefaction gene subsets ---" if shared_tree
               else "\n--- 7. Creating Rarefaction FASTAs ---")
         old_manifest = Path(rarefaction_genes_path).read_text() if os.path.exists(rarefaction_genes_path) else None
@@ -979,6 +1010,8 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
                 # Replicates from an earlier run with other settings would otherwise be run through EcoSim
                 # too. They go once the new draws are settled: a step 7 that cannot draw leaves that run's.
                 before_writing=lambda: _cleanup(rarefaction_out_dir, "previous rarefaction inputs"),
+                # Only the FASTAs of per-replicate trees are timed one by one (steps/timing.py).
+                **({} if shared_tree else {"on_timed": timer.items("rarefaction draws")}),
             )
         except NothingToDraw as problem:
             # Nothing has been written or removed: the earlier run's inputs and results are as they were.
@@ -995,7 +1028,9 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
         print("Shared tree: each draw runs against the step-6 full core-genome tree (no per-draw trees).")
         _cleanup(temp_rare_trees, "per-draw trees from an earlier run")
         _cleanup(rarefaction_tree_dir, "per-draw trees from an earlier run")
+        timer.skip("7b")  # no per-draw trees to build
     elif start_step <= 7:
+        timer.start("7b")
         print(f"\n--- 7b. Building one tree per rarefaction replicate ---")
         # Every draw has the same leaves, so only the manifest shows a draw now holds other genes.
         if Path(rarefaction_genes_path).read_text() != old_manifest:
@@ -1021,6 +1056,7 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
             tree_folder=temp_rare_trees,
             threads=threads,
             double_precision=double_precision,
+            on_timed=timer.items("per-draw trees"),
         )
         os.makedirs(rarefaction_tree_dir, exist_ok=True)
         rerooted = 0
@@ -1052,11 +1088,13 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
               f"{'gene subsets' if shared_tree else 'FASTAs and trees'} ---")
     if start_step <= 7:
         step_done(7)
+    timer.stop()
     if _stopped_after(7, stop_step):
         return
 
     # --- Step 8: Run EcoSim ---
     if start_step <= 8:
+        timer.start("8")
         print(f"\n--- 8. Running EcoSim ---")
         if not (ECOSIM_JAR and os.path.exists(ECOSIM_JAR)):
             print("EcoSim jar not found. Set ECOSIM_JAR: export ECOSIM_JAR=~/ecosim/ecosim.jar")
@@ -1179,23 +1217,29 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
                 ecosim_dir=ECOSIM_DIR,
                 memory_gb=6,
                 threads=threads,
+                on_timed=timer.items("EcoSim"),
             )
             if not succeeded:
                 print("EcoSim produced no results; keeping inputs for a rerun with --start-step 8.")
                 sys.exit(1)
+        if failed:
+            timer.set_status(FAILED)  # the step stops the run below; GMYC and MED are timed on their own
         # Other delimitation methods on EcoSim's own inputs, run here before those inputs are cleaned up.
         # The EcoSim results are already saved, so a failure only warns. With a tree per replicate they run
         # before the stop for a failed EcoSim run too: neither method reads EcoSim's results, and a start at
         # step 9 goes on without coming back to them. On the one tree a step 8 without the species' result has
         # stopped above, and the rerun at step 8 that it asks for runs them.
         if gmyc:
+            timer.start("gmyc")
             print("\n--- GMYC on the full core-genome tree ---")
             try:
                 run_gmyc(rerooted_tree, ecosim_out_dir, outgroup=_outgroup_leaf(rerooted_tree, outgroup_id),
                          clone_map=clone_map_path)
             except Exception as exc:
+                timer.set_status(FAILED)
                 print(f"Warning: GMYC failed: {exc}", file=sys.stderr)
         if med:
+            timer.start("med")
             print("\n--- Minimum Entropy Decomposition on the core alignment ---")
             med_dir = os.path.join(base_dir, f"med_output_{species_name}")
             med_ran = False
@@ -1209,6 +1253,7 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
                         outgroup=_outgroup_leaf(rerooted_tree, outgroup_id), clone_map=clone_map_path)
                 med_ran = True
             except Exception as exc:
+                timer.set_status(FAILED)
                 print(f"Warning: MED failed: {exc}", file=sys.stderr)
             if med_ran and rarefaction_rows:
                 # The same gene subsets as EcoSim's replicates. MED reads the alignment, so here the genes
@@ -1243,6 +1288,7 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
                 print(f"Warning: the rarefaction of fastbaps failed: {exc}", file=sys.stderr)
         elif fastbaps and not shared_tree:
             print(_not_rarefied("fastbaps"))
+        timer.stop()
         # What the step's settings govern (GMYC, MED) has been run, whatever EcoSim did.
         step_done(8, **settled)
         if shared_tree:
@@ -1257,9 +1303,15 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
                   "without it: it summarises the results that exist and then removes the kept inputs.")
             if (os.path.exists(os.path.join(rarefaction_out_dir, f"{FULL_CORE_NAME}.fasta"))
                     and not os.path.exists(os.path.join(ecosim_out_dir, FULL_CORE_XML))):
-                # Step 9 stops rather than present a replicate as the species' result (see there).
-                print("The full core genome run is among the failed ones, and step 9 does not go on without its "
-                      "result: repeat it with --start-step 8, or start at step 7 with --no-full-core.")
+                if shared_tree:
+                    # Step 9 reports a modal run of the largest sample size, with or without this result.
+                    print("The full core genome run is among the failed ones. Step 9 reports a modal run of the "
+                          "largest sample size and can go on without it, but the folder then has no EcoSim "
+                          "result for the whole core genome: repeat it with --start-step 8 to have one.")
+                else:
+                    # Step 9 stops rather than present a replicate as the species' result (see there).
+                    print("The full core genome run is among the failed ones, and step 9 does not go on without "
+                          "its result: repeat it with --start-step 8, or start at step 7 with --no-full-core.")
             no_tree = [] if shared_tree else _draws_without_a_tree(rarefaction_out_dir, rarefaction_tree_dir)
             if no_tree:
                 # With per-draw trees no tree is passed for such a draw to fall back on (see above).
@@ -1285,7 +1337,12 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
 
     # --- Step 9: Parse Results ---
     if start_step <= 9:
+        timer.start("9")
         print(f"\n--- 9. Parsing EcoSim Output ---")
+        if _has_results(ecosim_out_dir):
+            # The notes are written again after step 10, from this step's tables. Without a result file step 9
+            # leaves the tables of the run that made them as they are, and the notes on them as well.
+            clear_confidence(ecosim_out_dir)
         runs_dir = os.path.join(rarefaction_out_dir, "ecosim_runs")
         if start_step == 9 and os.path.isdir(runs_dir) and os.path.exists(os.path.join(ecosim_out_dir, STORE)):
             # Step 8 on the one tree removes its work folder as its last act, and stores the replicates as it
@@ -1435,12 +1492,14 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
                 os.remove(kept_for_rerun)  # kept on request from here on
             if "rerooted_tree" not in keep:
                 _cleanup(rerooted_tree, "rerooted tree")
+    timer.stop()
     if _stopped_after(9, stop_step):
         return
 
     # --- Step 10: Color the phylogeny by ecotype ---
     trees, pies = "tree_plots" in keep, "pie_charts" in keep
     if start_step <= 10 and (trees or pies):
+        timer.start("10")
         print(f"\n--- 10. Plotting ecotypes (trees: {'yes' if trees else 'no'}, pie charts: {'yes' if pies else 'no'}) ---")
         # The summary and tracks figures are tree plots too, so the tree_plots setting covers them.
         n_plots = plot_folder(ecosim_out_dir, plots_out_dir, clone_map_path=clone_map_path, trees=trees, pies=pies,
@@ -1452,6 +1511,11 @@ def run_tree_pipeline(input_fasta, start_step, outgroup_id, base_dir, output_tre
         print(f"Plotted {n_plots} EcoSim result(s) into {plots_out_dir}")
     elif start_step <= 10:
         print("\n--- Skipping Step 10: tree plots and pie charts not kept ---")
+        timer.skip("10")
+    timer.stop()
+    if start_step <= 10:
+        if _has_results(ecosim_out_dir):  # else step 9 left the earlier run's tables, and their notes, as they were
+            note_confidence(ecosim_out_dir)  # CONFIDENCE.md: how far to trust each output (steps/confidence.py)
 
     print(f"\nPipeline for {species_name} completed successfully!")
     
@@ -1685,7 +1749,8 @@ def write_run_parameters(base_dir, species_name, outgroup_name, args, started=No
                     "gene_counts", "replicates", "each_gene", "outgroup_id", "db",
                     "stop_step", "ani", "papers", "niche", "oversample", "mask_recombination", "shared_tree",
                     "double_precision", "rarefaction_fit",
-                    "gmyc", "med", "gene_content", "adaptml", "treecluster", "mptp", "fastbaps", "poppunk", "popcogent")},
+                    "gmyc", "med", "gene_content", "adaptml", "treecluster", "mptp", "fastbaps", "poppunk", "popcogent",
+                    "split_gene_content", "gene_content_measure", "gene_content_linkage")},
         # The settings above do not pin the software, and the tools and the Bakta database are
         # both unpinned, so without these a result cannot be reproduced or even diagnosed later.
         "software": collect_provenance(getattr(args, "db", None), args),
@@ -1779,7 +1844,33 @@ def _record_outgroup(base_dir, outgroup_name):
         json.dump(record, f, indent=2)
 
 def run_pipeline_for_species(species_name, outgroup_name, args):
-    """Run the full pipeline for one species/outgroup pair."""
+    """Run the full pipeline for one species/outgroup pair, timing each step (steps/timing.py).
+
+    Every step prints how long it took as it ends, the species ends with a table of them, and
+    step_timings.csv in the species folder keeps them: a resume replaces only the steps it runs again,
+    and a step that fails is recorded with the time it had run. A run that ends on an error only saves
+    them: its error stays the last line of the log."""
+    folder = Path(args.workdir).resolve() / species_name.replace(" ", "_")
+    timer = StepTimer(folder / TIMINGS_FILE, quiet=bool(args.setup_only))
+    for step in NUMBERED_STEPS[:max(0, min(args.start_step, 11) - 1)]:
+        timer.skip(step, status=RESUMED)  # only a placeholder: an earlier run's time for the step is kept
+    try:
+        _run_pipeline_for_species(species_name, outgroup_name, args, timer)
+    except BaseException:
+        timer.out = lambda *_: None  # saved to step_timings.csv, not printed after the error
+        with contextlib.suppress(Exception):  # the run's own error or exit status is what goes on
+            timer.fail()
+        raise
+    finally:
+        try:
+            timer.finish(f"Step timings for {species_name}")
+        except Exception as exc:  # the timings are a record of the run, never what it ends on
+            print(f"Warning: could not report the step timings: {exc}", file=sys.stderr)
+    # The groups --split-gene-content took out of this run at step 3, each as a run of its own (and timed
+    # as one, in its own folder). Only once this run has ended without an error.
+    launch_split_runs(folder, species_name, outgroup_name, args, run_pipeline_for_species)
+
+def _run_pipeline_for_species(species_name, outgroup_name, args, timer):
     # Create a subfolder for this run using the species name (spaces replaced with underscores)
     run_folder = Path(args.workdir).resolve() / species_name.replace(" ", "_")
     run_folder.mkdir(parents=True, exist_ok=True)
@@ -1797,16 +1888,29 @@ def run_pipeline_for_species(species_name, outgroup_name, args):
     outgroup_fasta_path = None
     started = datetime.now().isoformat(timespec="seconds")
 
+    # --split-gene-content: say so now if it can do nothing in this run, and stop now, not at step 3, a run
+    # that starts this folder again while an earlier split's runs still hold the folders a new split needs.
+    check_split_request(base_dir, args, restarts=args.start_step <= 1 or (
+        args.start_step == 2 and _genomes_step_1_did_not_draw(base_dir, input_dir)))
+
     # --- Step 1: Download ---
     if args.start_step <= 1:
         if not shutil.which("datasets"):
             print("Error: NCBI 'datasets' CLI tool not found. Run `conda activate ecotype` first (see README).", file=sys.stderr)
             sys.exit(1)
+        timer.start("1")
         process_species_genome(species_name, oversampled_size(args.sample_size, args.oversample), str(input_dir), args.seed)
     # Once the genomes are here, not before: a rerun that cannot download its sample has exited above and
     # leaves the earlier run's record with the earlier run's results.
-    write_run_parameters(base_dir, species_name, outgroup_name, args, started,
-                         new_record=args.start_step == 2 and _genomes_step_1_did_not_draw(base_dir, input_dir))
+    new_record = args.start_step == 2 and _genomes_step_1_did_not_draw(base_dir, input_dir)
+    write_run_parameters(base_dir, species_name, outgroup_name, args, started, new_record=new_record)
+    # As for run_parameters.json: a run that starts the folder's record again starts its step timings again.
+    timer.fresh = args.start_step <= 1 or new_record
+    if timer.fresh:
+        # And a split by gene content recorded for the earlier run's genomes (gene_content_split.json) is not
+        # this run's: left in place it would stop the run at step 3, after the annotation.
+        forget_recorded_split(base_dir)
+    timer.stop()
     if _stopped_after(1, args.stop_step):
         return
 
@@ -1822,6 +1926,7 @@ def run_pipeline_for_species(species_name, outgroup_name, args):
                 outgroup_name = "outgroup"  # unknown accession; only its presence matters from here on
                 print("No outgroup.json, but this folder's data has an 'outgroup' genome; rooting on it.")
         else:
+            timer.start("outgroup")
             print(f"\n--- Choosing outgroup for {species_name} by fastANI ---")
             try:
                 outgroup_name, og_org, selection = select_outgroup(
@@ -1843,6 +1948,7 @@ def run_pipeline_for_species(species_name, outgroup_name, args):
 
     # --- Outgroup Download (only needed when it will be annotated in Step 2) ---
     if outgroup_name and args.start_step <= 2:
+        timer.start("outgroup")  # goes on with the choice above, when there was one
         print(f"\n--- Downloading outgroup genome: {outgroup_name} ---")
         try:
             outgroup_fasta_path = download_ncbi_fasta(outgroup_name, str(input_dir), info_path=base_dir / OUTGROUP_INFO,
@@ -1857,6 +1963,7 @@ def run_pipeline_for_species(species_name, outgroup_name, args):
 
     # --- Step 2: Bakta ---
     if args.start_step <= 2:
+        timer.start("2")
         if not args.db:
             print("Error: --db (Bakta database path) is required if starting at Step 1 or 2.", file=sys.stderr)
             sys.exit(1)
@@ -1905,25 +2012,30 @@ def run_pipeline_for_species(species_name, outgroup_name, args):
                           "--no-auto-outgroup.", file=sys.stderr)
                 sys.exit(1)
         if args.ani:
+            timer.start("ani")
             print(f"\n--- FastANI all-vs-all on {len(fasta_files)} genomes ---")
             if run_fastani(fasta_files, base_dir / "fastani.tsv", args.threads):
                 print(f"Saved {base_dir / 'fastani.tsv'}")
         # Genome-based delimitation needs the assemblies, which are deleted just below.
         for name, wanted, run in (("PopPUNK", args.poppunk, run_poppunk), ("PopCOGenT", args.popcogent, run_popcogent)):
             if wanted:
+                timer.start(name.lower())
                 print(f"\n--- {name} on {len(fasta_files)} genomes ---")
                 try:
                     run(fasta_files, base_dir / "delimitation", args.threads)
                 except Exception as exc:
+                    timer.set_status(FAILED)
                     print(f"Warning: {name} failed: {exc}", file=sys.stderr)
         if "genomes" not in args.keep:
             _cleanup(input_dir, "input genomes")
         _record_step_settings(base_dir, 2)
+    timer.stop()
     if _stopped_after(2, args.stop_step):
         return
 
     # --- Step 3: Panaroo ---
     if args.start_step <= 3:
+        timer.start("3")
         gff_files = find_gff_files(bakta_dir)
         if not gff_files:
             print(f"No GFF3 files found in {bakta_dir}. Cannot run Panaroo.", file=sys.stderr)
@@ -1935,12 +2047,24 @@ def run_pipeline_for_species(species_name, outgroup_name, args):
         if args.start_step <= 1 and len(gff_files) > max_files:  # as for Bakta above
             print(f"Found {len(gff_files)} GFF3 files; limiting to first {max_files} for Panaroo processing.")
             gff_files = gff_files[:max_files]
+        # A folder that --split-gene-content has split keeps to the genomes of its main group.
+        gff_files = recorded_main_group(base_dir, gff_files)
 
         # Setup error logging for Panaroo
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         error_log = str(roary_dir / f"panaroo_errors_{timestamp}.log")
 
         run_panaroo(gff_files, roary_dir, args.threads, error_log)
+        # Gene-content groups from Panaroo's table (steps/gene_content_split.py). With --split-gene-content
+        # the genomes outside the main group leave this run, and the core genes of those that stay are
+        # theirs alone only if Panaroo clusters and aligns them again.
+        timer.start("3b")
+        main_group_gffs = split_by_gene_content(base_dir, roary_dir / "results", gff_files, args, species_name)
+        if main_group_gffs:
+            timer.start("3c")
+            run_panaroo(main_group_gffs, roary_dir, args.threads, error_log)
+            # Only checks the main group against its own table and notes the result: it is never split again.
+            split_by_gene_content(base_dir, roary_dir / "results", main_group_gffs, args, species_name)
         core_alignment_path = roary_dir / "results" / "core_gene_alignment.aln"
         # What an earlier Panaroo run saved is not this run's: a later --start-step 4 falls back to
         # pangenome/ and would find that run's alignment there, beside this run's gene tables.
@@ -1948,6 +2072,9 @@ def run_pipeline_for_species(species_name, outgroup_name, args):
             (pangenome_dir / name).unlink(missing_ok=True)
         save_pangenome_outputs(roary_dir / "results", pangenome_dir, args.keep)
         write_core_gene_counts(roary_dir / "results", pangenome_dir)
+        # Genomes, gene families and core genes, with a warning for a small core: printed here and saved
+        # as pangenome/dataset_counts.json for the interactive page, whatever --keep says.
+        record_pangenome_counts(roary_dir / "results", pangenome_dir)
         # Keep annotations when Panaroo finds no core genes, so a rerun needn't redo Bakta.
         if not core_alignment_path.exists():
             print(f"No core gene alignment produced; see {roary_dir / 'results' / 'summary_statistics.txt'}", file=sys.stderr)
@@ -1961,6 +2088,7 @@ def run_pipeline_for_species(species_name, outgroup_name, args):
             # output_roary/ is deleted after a full run; --keep core_alignment saves a copy in pangenome/.
             candidates = [roary_dir / "results" / "core_gene_alignment.aln", pangenome_dir / "core_gene_alignment.aln"]
             core_alignment_path = next((p for p in candidates if p.exists()), None)
+    timer.stop()
     if _stopped_after(3, args.stop_step):
         return
 
@@ -1978,6 +2106,7 @@ def run_pipeline_for_species(species_name, outgroup_name, args):
         elif outgroup_fasta_path or (outgroup_name and args.start_step > 2):
             resolved_outgroup_id = "outgroup"
         else:
+            timer.start("typestrain")
             print(f"\n--- Auto-detecting typestrain for {species_name} ---")
             try:
                 ts_acc, ts_org = find_typestrain(species_name)
@@ -2001,6 +2130,7 @@ def run_pipeline_for_species(species_name, outgroup_name, args):
                 print("Could not identify typestrain from NCBI.")
             resolved_outgroup_id = ts_acc
 
+        timer.stop()  # the type strain lookup ends here: the checks run_tree_pipeline starts with are not its time
         run_tree_pipeline(
             input_fasta=str(core_alignment_path),
             start_step=max(4, args.start_step),
@@ -2030,7 +2160,9 @@ def run_pipeline_for_species(species_name, outgroup_name, args):
             fastbaps=args.fastbaps,
             step_done=lambda step, **settled: _record_step_settings(base_dir, step, **settled),
             rarefaction_fit=args.rarefaction_fit,
+            timer=timer,
         )
+        timer.stop()
         # Steps 4-7 read the alignment, so keep it for a run that stopped before step 8. The run that gets
         # through step 8 deletes it, resumed or not; a re-plot (start step 9 or 10) leaves it as it found it.
         if args.start_step <= 8 <= args.stop_step and "panaroo" not in args.keep:
@@ -2051,6 +2183,7 @@ def run_pipeline_for_species(species_name, outgroup_name, args):
         ecosim_dir = base_dir / f"ecosim_output_{alignment_name}"
         # Optional add-ons: the ecotype results are already saved, so a failure only warns.
         if args.ani:
+            timer.start("ani_summary")
             print("\n--- ANI within vs. between ecotypes ---")
             ani_tsv = base_dir / "fastani.tsv"
             if not ani_tsv.exists():
@@ -2061,9 +2194,11 @@ def run_pipeline_for_species(species_name, outgroup_name, args):
                     if path:
                         print(f"Saved {path}")
                 except Exception as exc:
+                    timer.set_status(FAILED)
                     print(f"Warning: ANI summary failed: {exc}", file=sys.stderr)
 
         if args.niche:
+            timer.start("niche")
             print("\n--- Ecotype x niche association (Claude-labelled BioSample metadata) ---")
             try:
                 # The other delimitations this run asked for are tested against the same labels.
@@ -2073,9 +2208,11 @@ def run_pipeline_for_species(species_name, outgroup_name, args):
                 run_niche_analysis(ecosim_dir, species_name,
                                    memberships=find_memberships(base_dir, ecosim_dir, families) if families else None)
             except Exception as exc:
+                timer.set_status(FAILED)
                 print(f"Warning: niche analysis failed: {exc}", file=sys.stderr)
 
         if args.adaptml:
+            timer.start("adaptml")
             print("\n--- AdaptML habitats and populations (from the --niche labels) ---")
             try:
                 # The tree is kept for this (see main); the labels are --niche's genome_metadata.csv.
@@ -2084,28 +2221,50 @@ def run_pipeline_for_species(species_name, outgroup_name, args):
                             outgroup=_outgroup_leaf(tree, resolved_outgroup_id), clone_map=ecosim_dir / "clone_groups.csv",
                             seed=args.seed)
             except Exception as exc:
+                timer.set_status(FAILED)
                 print(f"Warning: AdaptML failed: {exc}", file=sys.stderr)
 
         if args.gene_content:
+            timer.start("gene_content")
             print("\n--- Gene content x ecotype association and ecotype-specific genes ---")
             try:
                 if run_gene_content(ecosim_dir, pangenome_dir / "gene_presence_absence.csv") is None:
                     print("Skipped: needs the kept 'pangenome' output (gene_presence_absence.csv), ecotype_membership.csv "
                           "and at least two ecotypes.")
             except Exception as exc:
+                timer.set_status(FAILED)
                 print(f"Warning: gene content analysis failed: {exc}", file=sys.stderr)
 
         if args.papers:
+            timer.start("papers")
             print("\n--- Source BioProjects and papers (Claude summaries) ---")
             try:
                 run_paper_lookup(ecosim_dir, species_name)
             except Exception as exc:
+                timer.set_status(FAILED)
                 print(f"Warning: paper lookup failed: {exc}", file=sys.stderr)
 
+        if args.subtree_ecosim:
+            timer.start("subtree_ecosim", "EcoSim below well-supported nodes")
+            print("\n--- EcoSim below each well-supported node: how good is each as the base of an ecotype tree ---")
+            try:
+                from steps.subtree_ecosim import run_subtree_ecosim
+                run_subtree_ecosim(ecosim_dir, tree_path=base_dir / "rerooted_trees" / f"{species_name}.nwk",
+                                   ecosim_jar=ECOSIM_JAR, ecosim_dir=ECOSIM_DIR, memory_gb=6, threads=args.threads,
+                                   on_timed=timer.items("EcoSim below nodes"))
+            except Exception as exc:
+                timer.set_status(FAILED)
+                print(f"Warning: EcoSim below the nodes failed: {exc}", file=sys.stderr)
+
         if "tree_plots" in args.keep:
+            timer.start("interactive_tree")
             html_path = write_interactive_tree(ecosim_dir)
             if html_path:
                 print(f"Interactive tree saved to {html_path}")
+        # Again, now that the optional analyses have added their files (and --subtree-ecosim its repeats of the
+        # whole-tree run): a figure whose printed confidence line this changes is drawn again.
+        if _has_results(ecosim_dir):
+            note_confidence(ecosim_dir, replot=True)
 
         # Kept until here: the interactive tree reads the tree and ecotypes from the XML.
         if "ecosim_xml" not in args.keep:
@@ -2368,8 +2527,31 @@ def main():
                         help="After the run, look up each genome's BioProject and linked PubMed papers, and have "
                              "Claude summarise what each study did (genome_sources.csv, papers.csv, and links in the "
                              "interactive tree). Needs ANTHROPIC_API_KEY for the summaries.")
+    parser.add_argument("--subtree-ecosim", action="store_true",
+                        help="After the run, run EcoSim again on the subtree below each well-supported node (support "
+                             ">= 0.9, 10+ tips, the 10 largest, twice each: about 21 more EcoSim runs, each at most as "
+                             "long as the full core genome's) and say how good each node is as the base of an ecotype "
+                             "analysis (subtree_ecosim_nodes.csv, subtree_ecosim_summary.md). Other settings: "
+                             "python -m steps.subtree_ecosim <ecosim output folder> --help.")
+    parser.add_argument("--split-gene-content", type=float, nargs="?", const=GENE_CONTENT_THRESHOLD, default=None,
+                        metavar="THRESHOLD",
+                        help="After Panaroo, take the genomes that share under THRESHOLD (default "
+                             f"{GENE_CONTENT_THRESHOLD:g}) of the main group's gene content out of this run: Panaroo "
+                             "is run again on the main group alone, and every divergent group of at least 4 genomes "
+                             "becomes a run of its own in <Species>__split_N/, from the same annotations, outgroup "
+                             "and settings. Without it the groups are only reported (gene_content_groups.csv, "
+                             "gene_content_note.txt) and a warning names how many genomes are under the threshold.")
+    parser.add_argument("--gene-content-measure", choices=GENE_CONTENT_MEASURES, default="core",
+                        help="What 'gene content shared' means for the grouping: core (default) = the share of the "
+                             "main group's core genes a genome carries; overlap = shared genes / genes of the smaller "
+                             "genome, pairwise; jaccard = shared genes / genes of either, pairwise. The pairwise "
+                             "measures count every accessory gene and split ordinary species at 0.90.")
+    parser.add_argument("--gene-content-linkage", choices=GENE_CONTENT_LINKAGES, default="average",
+                        help="How the genomes are clustered for the gene-content grouping (default: average)")
 
     args = parser.parse_args()
+    if args.split_gene_content is not None and not 0 < args.split_gene_content <= 1:
+        parser.error("--split-gene-content takes a share between 0 and 1, for example 0.9")
     try:
         args.keep = resolve_keep(args.keep, args.discard)
     except argparse.ArgumentTypeError as e:

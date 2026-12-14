@@ -3,6 +3,7 @@ import re
 import subprocess
 import shutil
 import tempfile
+import time
 from Bio.SeqIO.FastaIO import SimpleFastaParser
 from datetime import datetime
 
@@ -150,7 +151,7 @@ def single_precision_only(fasttree_exe):
 def make_trees_batch(final_folder="tree_rdy_fastas", tree_folder="trees_final", 
                      stable_mode=True, fasttree_exe=None, max_retries=1,
                      max_sequences_per_run=300, error_log=None, threads=None, support=False,
-                     double_precision=True):
+                     double_precision=True, on_timed=None):
     """
     Build phylogenetic trees using FastTree.
     
@@ -167,6 +168,8 @@ def make_trees_batch(final_folder="tree_rdy_fastas", tree_folder="trees_final",
         double_precision: Build in double precision (the default), so that branches shorter than the
             single-precision floor of about 0.0005 keep their lengths. Raises RuntimeError when the builder
             is a single-precision FastTree. False builds with the floor, as the pipeline did before.
+        on_timed: called as on_timed(file, seconds) for each tree this call builds or fails to build
+            (not for one it finds already built); steps/timing.py sums these per gene count.
     """
     os.makedirs(tree_folder, exist_ok=True)
 
@@ -285,6 +288,7 @@ def make_trees_batch(final_folder="tree_rdy_fastas", tree_folder="trees_final",
         print(f"Building tree for {file} ({run_num_seqs} sequences, length={seq_len})...")
 
         cmd = [fasttree_exe] + base_flags + [run_input_path]
+        began = time.perf_counter()
 
         # Retry mechanism for crashes
         for attempt in range(1, max_retries + 1):
@@ -334,6 +338,8 @@ def make_trees_batch(final_folder="tree_rdy_fastas", tree_folder="trees_final",
                 if attempt == max_retries:
                     failed_files.append(f"{file} ({str(e)})")
 
+        if on_timed:
+            on_timed(file, time.perf_counter() - began)
         if temp_subset_path and os.path.exists(temp_subset_path):
             os.remove(temp_subset_path)
 

@@ -15,6 +15,8 @@ env/
 *.ipynb_checkpoints/
 
 # Pipeline outputs — species-specific run dirs
+# A species' run folder (Genus_species/ at the top of the repo, as pipeline.py names it): its data is not committed
+/[A-Z]*_*/
 pipeline_temp_*/
 rerooted_trees/
 rarefaction_fastas_*/
@@ -58,6 +60,9 @@ ncbi_dataset/
 # Linux builds of EcoSim tools (made by tools/build_ecosim_linux.sh)
 tools/linux/
 tools/intel/
+
+# Per-platform download bundles (made by tools/make_bundles.sh)
+dist/
 
 # Secrets (API keys)
 .env

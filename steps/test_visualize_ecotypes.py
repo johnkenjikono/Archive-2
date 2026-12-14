@@ -1382,5 +1382,63 @@ class PlotFolderTest(unittest.TestCase):
                 self.assertIn(COUNTS_TABLE, line)
 
 
+def figure_text(fig):
+    """Every text drawn on a figure, in one line."""
+    return " ".join(text.get_text() for text in fig.findobj(lambda artist: hasattr(artist, "get_text"))).replace("\n", " ")
+
+
+class NodeSupportOnTheTreeFigureTest(unittest.TestCase):
+    def test_values_are_written_at_their_own_nodes(self):
+        from Bio import Phylo
+        from matplotlib.text import Annotation
+        from steps.reroot_tree import map_branch_support
+        from steps.visualize_ecotypes import _draw_node_support, plt
+
+        tree = Phylo.read(io.StringIO("(outgroup:0.5,((a:0.1,b:0.2):0.1,(c:0.3,(d:0.1,e:0.2):0.1):0.1):0.1);"), "newick")
+        support = Phylo.read(io.StringIO(
+            "(c:0.3,(d:0.1,e:0.2)0.420:0.1,((a:0.1,b:0.2)0.950:0.1,outgroup:0.6)0.810:0.1);"), "newick")
+        fig, ax = plt.subplots(figsize=(8, 4))
+        self.addCleanup(plt.close, fig)
+        Phylo.draw(tree, axes=ax, do_show=False)
+        self.assertEqual(_draw_node_support(ax, tree, map_branch_support(tree, support)), 3)
+        at = {a.get_text(): tuple(round(v, 6) for v in a.xy) for a in ax.get_children() if isinstance(a, Annotation)}
+        # x is the node's distance from the root, y its row: tips are rows 1 to 6, a node is midway
+        # between its first and last child.
+        self.assertEqual(at, {"0.95": (0.2, 2.5), "0.42": (0.3, 5.5), "0.81": (0.2, 4.75)})
+
+
+class ConfidenceCaptionTest(unittest.TestCase):
+    def test_every_figure_carries_one_confidence_line_and_stores_it_in_the_png(self):
+        from steps import confidence
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        folder = Path(tmp.name)
+        write_xml(folder / FULL_CORE_XML, [3, 1])
+        (folder / "ecotype_support.csv").write_text("ecotype,size,support_g1,members\n1,3,0.2500,\n2,1,0.5000,\n")
+        with mock.patch.object(Figure, "savefig", autospec=True, side_effect=Figure.savefig) as savefig:
+            self.assertEqual(plot_folder(str(folder), str(folder / "ecotype_plots")), 1)
+        captions, assessed = confidence.figure_captions(folder)
+        self.assertEqual(assessed, FULL_CORE_XML)
+        self.assertEqual(len(savefig.call_args_list), 4)  # tree, pie, summary, tracks
+        for call in savefig.call_args_list:
+            text = figure_text(call.args[0])
+            self.assertEqual(text.count("Confidence in the 2 ecotypes as drawn: low"), 1, call.args[1])
+            self.assertIn("See CONFIDENCE.md.", text)
+        for kind, name in (("tree", ""), ("pie", "_pie"), ("summary", "_summary"), ("tracks", "_tracks")):
+            png = folder / "ecotype_plots" / f"full_core_genome_results{name}.png"
+            self.assertEqual(confidence._png_caption(png), captions[kind])
+
+    def test_a_single_sample_s_figure_says_confidence_is_not_assessed_for_it(self):
+        from steps import confidence
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        folder = Path(tmp.name)
+        write_xml(folder / FULL_CORE_XML, [3, 1])
+        write_xml(folder / "sim_species_g1_t1_results.xml", [2, 2])
+        with mock.patch.object(Figure, "savefig", autospec=True, side_effect=Figure.savefig) as savefig:
+            self.assertEqual(plot_folder(str(folder), str(folder / "ecotype_plots"), gene_count=1, trees=False), 1)
+        self.assertIn(confidence.REPLICATE_CAPTION, figure_text(savefig.call_args.args[0]))
+
+
 if __name__ == "__main__":
     unittest.main()

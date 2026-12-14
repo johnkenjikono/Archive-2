@@ -4,6 +4,7 @@ import glob
 import os
 import random
 import re
+import time
 from Bio.SeqIO.FastaIO import SimpleFastaParser
 
 # Any feature key: Panaroo writes "feature"; Roary also writes "misc_feature" for group_* genes.
@@ -233,7 +234,8 @@ def create_rarefaction_fastas(input_fasta,
                               skip_absent_genes=True,
                               each_gene=False,
                               include_full=True,
-                              before_writing=None):
+                              before_writing=None,
+                              on_timed=None):
     """
     Build rarefaction replicates by sampling whole core genes, not fixed-width
     windows: each sim_species_g{N}_t{T}.fasta concatenates N distinct genes
@@ -258,6 +260,9 @@ def create_rarefaction_fastas(input_fasta,
     before_writing: called once the draws are settled and before anything is written. A caller that clears
     the output folder of an earlier run does it there, so that a call that cannot draw (no header, nothing
     to run: NothingToDraw) leaves that run's files as they were.
+
+    on_timed(name, seconds) is called for each file written, with the time writing it took
+    (steps/timing.py sums these per gene count).
     """
     if gene_counts is None:
         gene_counts = list(DEFAULT_GENE_COUNTS)
@@ -277,16 +282,22 @@ def create_rarefaction_fastas(input_fasta,
           "(fewer replicates or gene numbers make it less).")
 
     for name, _, _, chosen in draws:
+        began = time.perf_counter()
         with open(os.path.join(output_folder, f"{name}.fasta"), "w") as f_out:
             for seq_id, seq in sequences:
                 combined = ''.join(seq[genes[i][1]:genes[i][2]] for i in chosen)
                 f_out.write(f">{seq_id}\n{combined}\n")
+        if on_timed:
+            on_timed(name, time.perf_counter() - began)
 
     if include_full:
         # Same sequences as the input, so step 7b can reuse the step-5 tree for it.
+        began = time.perf_counter()
         with open(os.path.join(output_folder, f"{FULL_CORE_NAME}.fasta"), "w") as f_out:
             for seq_id, seq in sequences:
                 f_out.write(f">{seq_id}\n{seq}\n")
+        if on_timed:
+            on_timed(FULL_CORE_NAME, time.perf_counter() - began)
 
     manifest_path = manifest_path or os.path.join(output_folder, "rarefaction_genes.csv")
     manifest = _write_manifest(manifest_path, genes, draws, gene_header, len(sequences[0][1]), include_full)
