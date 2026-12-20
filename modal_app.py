@@ -37,6 +37,7 @@ image = (
     .pip_install("modal==1.5.5")  # the container runtime itself; pipeline deps live in the ecotype env
     # tools/bin is macOS arm64; build the Linux helpers ecosim.jar calls (it looks in <cwd>/bin).
     .add_local_file(HERE / "tools" / "build_ecosim_linux.sh", "/opt/build_ecosim_linux.sh", copy=True)
+    .add_local_file(HERE / "tools" / "ecosim_lab.patch", "/opt/ecosim_lab.patch", copy=True)
     .run_commands("bash /opt/build_ecosim_linux.sh /opt/ecosim")
     .env({"ECOSIM_DIR": "/opt/ecosim"})
     # Gubbins (--mask-recombination) pins Python 3.10, so it gets its own env; added last so the
