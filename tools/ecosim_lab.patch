@@ -1,0 +1,199 @@
+The lab's patch on EcoSim 2.2.0 (github.com/sandain/ecosim, tag v.2.2.0). tools/build_ecosim_linux.sh applies it
+with `git apply`; tools/ecosim.jar and the helpers in tools/bin are built from the same patched source.
+
+It is the rate fix of github.com/c-fido/ecosim commit b2f39cc, without that commit's four extra identity levels:
+- omega and sigma reach the Fortran helpers with twelve significant digits instead of five decimals, and the
+  project file keeps every digit (2.2.0 writes 0.00000 for a rate under 0.000005, such as a fitted omega of 3e-7);
+- the demarcation helper takes a rate as zero only at or below the machine epsilon (2.2e-16) instead of 0.000001;
+- VERSION is 2.2.0+rates, which EcoSim writes into every result it saves.
+
+diff --git a/VERSION b/VERSION
+index ccbccc3..74f1559 100644
+--- a/VERSION
++++ b/VERSION
+@@ -1 +1 @@
+-2.2.0
++2.2.0+rates
+diff --git a/src/fortran/demarcation.f90 b/src/fortran/demarcation.f90
+index 1046cfe..ca10f08 100644
+--- a/src/fortran/demarcation.f90
++++ b/src/fortran/demarcation.f90
+@@ -106,7 +106,7 @@ program demarcation
+   bestlikelihood = 0.0d0
+   likelihoodone = 0.0d0
+   ! Make sure omega and sigma are greater than zero.
+-  if (omega .gt. 1.0d-6 .and. sigma .gt. 1.0d-6) then
++  if (omega .gt. epsilon (0.0d0) .and. sigma .gt. epsilon (0.0d0)) then
+     ! Test npop value = 1.
+     if (debug) then
+       write (unit = *, fmt = *) 'omega= ', omega
+diff --git a/src/java/Demarcation.java b/src/java/Demarcation.java
+index 9aa751a..2de8502 100644
+--- a/src/java/Demarcation.java
++++ b/src/java/Demarcation.java
+@@ -416,13 +416,13 @@ public class Demarcation extends Tree {
+             // Write the omega value.
+             writer.write (String.format (
+                 Locale.US,
+-                "%-20.5f omega\n",
++                "%-20.12E omega\n",
+                 omega
+             ));
+             // Write the sigma value.
+             writer.write (String.format (
+                 Locale.US,
+-                "%-20.5f sigma\n",
++                "%-20.12E sigma\n",
+                 sigma
+             ));
+             // Write the npop value.
+diff --git a/src/java/Hillclimb.java b/src/java/Hillclimb.java
+index b4b8fea..1ea0c05 100644
+--- a/src/java/Hillclimb.java
++++ b/src/java/Hillclimb.java
+@@ -157,13 +157,13 @@ public class Hillclimb implements Runnable {
+             // Write the omega value.
+             writer.write (String.format (
+                 Locale.US,
+-                "%-20.5f omega\n",
++                "%-20.12E omega\n",
+                 parameterSet.getOmega ()
+             ));
+             // Write the sigma value.
+             writer.write (String.format (
+                 Locale.US,
+-                "%-20.5f sigma\n",
++                "%-20.12E sigma\n",
+                 parameterSet.getSigma ()
+             ));
+             // Write the npop value.
+diff --git a/src/java/NpopConfidenceInterval.java b/src/java/NpopConfidenceInterval.java
+index 6aea412..71585e9 100644
+--- a/src/java/NpopConfidenceInterval.java
++++ b/src/java/NpopConfidenceInterval.java
+@@ -187,13 +187,13 @@ public class NpopConfidenceInterval implements Runnable {
+             // Write the omega value.
+             writer.write (String.format (
+                 Locale.US,
+-                "%-20.5f omega\n",
++                "%-20.12E omega\n",
+                 hillclimbResult.getOmega ()
+             ));
+             // Write the sigma value.
+             writer.write (String.format (
+                 Locale.US,
+-                "%-20.5f sigma\n",
++                "%-20.12E sigma\n",
+                 hillclimbResult.getSigma ()
+             ));
+             // Write the npop value.
+diff --git a/src/java/OmegaConfidenceInterval.java b/src/java/OmegaConfidenceInterval.java
+index 282063d..2d3368e 100644
+--- a/src/java/OmegaConfidenceInterval.java
++++ b/src/java/OmegaConfidenceInterval.java
+@@ -185,12 +185,13 @@ public class OmegaConfidenceInterval implements Runnable {
+             }
+             // Write the omega value.
+             writer.write (String.format (
+-                "%-20.5f omega\n", hillclimbResult.getOmega ()
++                Locale.US,
++                "%-20.12E omega\n", hillclimbResult.getOmega ()
+             ));
+             // Write the sigma value.
+             writer.write (String.format (
+                 Locale.US,
+-                "%-20.5f sigma\n",
++                "%-20.12E sigma\n",
+                 hillclimbResult.getSigma ()
+             ));
+             // Write the npop value.
+diff --git a/src/java/ProjectFileIO.java b/src/java/ProjectFileIO.java
+index a1553ec..d5f7cd6 100644
+--- a/src/java/ProjectFileIO.java
++++ b/src/java/ProjectFileIO.java
+@@ -178,21 +178,21 @@ public class ProjectFileIO {
+                 out.write (String.format (
+                     Locale.US,
+                     "    " +
+-                    "<result npop=\"%d\" omega=\"%.5f\" sigma=\"%.5f\"/>\n",
++                    "<result npop=\"%d\" omega=\"%s\" sigma=\"%s\"/>\n",
+                     result.getNpop (), result.getOmega (), result.getSigma ()
+                 ));
+                 double omega[] = estimate.getOmega ();
+                 out.write (String.format (
+                     Locale.US,
+                     "    " +
+-                    "<omega slope=\"%.5f\" intercept=\"%.5f\"/>\n",
++                    "<omega slope=\"%s\" intercept=\"%s\"/>\n",
+                     omega[0], omega[1]
+                 ));
+                 double sigma[] = estimate.getSigma ();
+                 out.write (String.format (
+                     Locale.US,
+                     "    " +
+-                    "<sigma slope=\"%.5f\" intercept=\"%.5f\"/>\n",
++                    "<sigma slope=\"%s\" intercept=\"%s\"/>\n",
+                     sigma[0], sigma[1]
+                 ));
+                 out.write ("  </estimate>\n");
+@@ -204,7 +204,7 @@ public class ProjectFileIO {
+                 out.write (String.format (
+                     Locale.US,
+                     "    " +
+-                    "<result npop=\"%d\" omega=\"%.5f\" sigma=\"%.5f\" " +
++                    "<result npop=\"%d\" omega=\"%s\" sigma=\"%s\" " +
+                     "likelihood=\"%.5g\"/>\n",
+                     result.getNpop (), result.getOmega (), result.getSigma (),
+                     result.getLikelihood ()
+@@ -237,13 +237,13 @@ public class ProjectFileIO {
+                 out.write ("  <omegaCI>\n");
+                 out.write (String.format (
+                     Locale.US,
+-                    "    <lower value=\"%.5f\" likelihood=\"%.5g\"/>\n",
++                    "    <lower value=\"%s\" likelihood=\"%.5g\"/>\n",
+                     result[0],
+                     likelihood[0]
+                 ));
+                 out.write (String.format (
+                     Locale.US,
+-                    "    <upper value=\"%.5f\" likelihood=\"%.5g\"/>\n",
++                    "    <upper value=\"%s\" likelihood=\"%.5g\"/>\n",
+                     result[1],
+                     likelihood[1]
+                 ));
+@@ -256,13 +256,13 @@ public class ProjectFileIO {
+                 out.write ("  <sigmaCI>\n");
+                 out.write (String.format (
+                     Locale.US,
+-                    "    <lower value=\"%.5f\" likelihood=\"%.5g\"/>\n",
++                    "    <lower value=\"%s\" likelihood=\"%.5g\"/>\n",
+                     result[0],
+                     likelihood[0]
+                 ));
+                 out.write (String.format (
+                     Locale.US,
+-                    "    <upper value=\"%.5f\" likelihood=\"%.5g\"/>\n",
++                    "    <upper value=\"%s\" likelihood=\"%.5g\"/>\n",
+                     result[1],
+                     likelihood[1]
+                 ));
+diff --git a/src/java/SigmaConfidenceInterval.java b/src/java/SigmaConfidenceInterval.java
+index fd31265..caa02b3 100644
+--- a/src/java/SigmaConfidenceInterval.java
++++ b/src/java/SigmaConfidenceInterval.java
+@@ -193,13 +193,13 @@ public class SigmaConfidenceInterval implements Runnable {
+             // Write the omega value.
+             writer.write (String.format (
+                 Locale.US,
+-                "%-20.5f omega\n",
++                "%-20.12E omega\n",
+                 hillclimbResult.getOmega ()
+             ));
+             // Write the sigma value.
+             writer.write (String.format (
+                 Locale.US,
+-                "%-20.5f sigma\n",
++                "%-20.12E sigma\n",
+                 hillclimbResult.getSigma ()
+             ));
+             // Write the npop value.
